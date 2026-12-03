@@ -11,7 +11,7 @@ const checks = [
   ['src/App.jsx', '<SwipeRecommend', '页面组件引用'],
   ['preload.js', 'recommendFeed:', '渲染层 IPC 暴露'],
   ['main.js', "ipcMain.handle('recommend-feed'", '推荐流 IPC 处理器'],
-  ['main.js', 'initMetadataDevice', '匿名设备身份初始化'],
+  ['main.js', "recommendFeed({", '推荐流调用'],
   ['src/native/hongguo-app-catalog.js', "'recommend'", '目录游标 scope 白名单'],
   ['src/components/SwipeRecommend.jsx', 'swipe-page', '滑动推荐页面'],
   ['src/components/swipeRecommendModel.mjs', 'mergeFeedItems', '推荐队列纯逻辑'],
