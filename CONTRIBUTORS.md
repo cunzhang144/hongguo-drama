@@ -1,7 +1,16 @@
-<!-- 7.6 source and release target; historical credits retained. -->
+<!-- 8.4 official release; historical credits retained. -->
 # 贡献者与问题反馈致谢
 
-7.6 延续公开贡献记录；本轮代码审查与修复由维护者完成，不新增未核实的代码作者署名。
+## 8.3 / 8.4 社区取源与云端书架致谢（2026-11-26）
+
+- **[@beilunyang](https://github.com/beilunyang)**：提供开源项目 [beilunyang/openhongguo](https://github.com/beilunyang/openhongguo)，为本项目提供 `openhongguo` 社区 SDK 取源通道。
+- **[@xiaowangbb](https://github.com/xiaowangbb)**：提交 [PR #194](https://github.com/jackotom/hongguo-drama/pull/194) 支持读取红果账号官方收藏夹（云端书架），并长期反馈关键性能与稳定性问题（#176、#177、#193、#206）。
+
+8.0 延续公开贡献记录；感谢 #179 的多位用户及时提供空响应、无法在线播放和下载失败现象，感谢 #178 提供弹幕表情代码的显示需求。详细署名与历史致谢保留在下方。
+
+## 8.2 SDK 会话与批量取源致谢（2026-11-24）
+
+- **[@hoangnecon（Hoàng Nguyễn）](https://github.com/hoangnecon)**：提交 [PR #189](https://github.com/jackotom/hongguo-drama/pull/189)，提供 Windows SDK v5 helper、跨平台文件锁和 `--serve` 会话复用；提交 [PR #190](https://github.com/jackotom/hongguo-drama/pull/190)，提供数字下载队列的 8 集批量 SDK 取源、缓存与取消方案。两项提交已以真实 merge commit 合入 8.2 修复候选，并在保留现有 V8 优先架构、创作者合集内容类型和错误原因透传的基础上调整。
 
 ## 7.5 播放修复特别致谢（2026-11-16）
 
@@ -37,6 +46,7 @@
 | [@anupam-orbis](https://github.com/anupam-orbis) | [#140](https://github.com/jackotom/hongguo-drama/pull/140)（历史已核对，当前列表未返回，保留署名） |
 | [@alair-s](https://github.com/alair-s) | [#163](https://github.com/jackotom/hongguo-drama/pull/163)、[#164](https://github.com/jackotom/hongguo-drama/pull/164) |
 | [@ceco3000](https://github.com/ceco3000) | [#18](https://github.com/jackotom/hongguo-drama/pull/18) |
+| [@hoangnecon](https://github.com/hoangnecon) | [#189](https://github.com/jackotom/hongguo-drama/pull/189)、[#190](https://github.com/jackotom/hongguo-drama/pull/190) |
 | [@j2-cuong](https://github.com/j2-cuong) | [#159](https://github.com/jackotom/hongguo-drama/pull/159) |
 | [@jackotom](https://github.com/jackotom) | [#29](https://github.com/jackotom/hongguo-drama/pull/29)、[#88](https://github.com/jackotom/hongguo-drama/pull/88) |
 | [@jayeeliu](https://github.com/jayeeliu) | [#61](https://github.com/jackotom/hongguo-drama/pull/61) |
