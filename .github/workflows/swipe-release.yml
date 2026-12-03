@@ -29,11 +29,19 @@ jobs:
           node-version: '22'
           cache: npm
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
       - name: Verify swipe anchors
         run: npm run check:swipe
+
+      - name: Build Windows SDK playback helper
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build-sdk-playback-win.ps1
 
       - name: Unit tests
         run: npm run test:swipe

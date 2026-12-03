@@ -1607,6 +1607,8 @@ ipcMain.handle('browse-list', async (_event, options) => {
   });
 });
 
+const normalizeSearchTitle = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+
 ipcMain.handle('recommend-feed', async (_event, options) => {
   if (proxyStartupFallback) return { success: false, items: [], error: '网络代理配置无效，请先在设置中修复或明确关闭代理。' };
   const genre = options?.genre ?? 'mixed';
@@ -1621,7 +1623,6 @@ ipcMain.handle('recommend-feed', async (_event, options) => {
   });
 });
 
-const normalizeSearchTitle = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 
 /** 标点/空格导致原名搜不到时，给出最多两个去标点或取首段的补搜词。 */
 function relaxedHongguoQueries(keyword) {
