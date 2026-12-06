@@ -133,7 +133,7 @@ async function pump() {
           task.progress = phase === 'decrypting' ? 100 : stats.total > 0 ? Math.min(100,Math.round(stats.received/stats.total*100)) : 0;
           Object.assign(task, { receivedBytes: stats.received || 0, totalBytes: stats.total || 0, speed: stats.bytesPerSecond || 0 });
           emit('onDownloadProgress', { id: task.id, progress: task.progress, phase, ...stats, receivedBytes: task.receivedBytes, totalBytes: task.totalBytes, speed: task.speed });
-        });
+        }, false, task.hongguoInfo.series_id);
         if (controller.signal.aborted) {
           Native.deleteMedia(media.token);
           if (pausedControllers.has(task.id) && !queue.paused) task.status = 'pending';
@@ -184,7 +184,7 @@ async function enqueue(payload) {
 
 Object.assign(api, {
   platform: 'android',
-  getAppInfo: async () => ({ version: '1.4.0', appName: '红果·自用', platform: 'android', brand: '红果短剧', mobile: true }),
+  getAppInfo: async () => ({ version: '1.4.1', appName: '红果·自用', platform: 'android', brand: '红果短剧', mobile: true }),
   getWindowLayout: async () => 'portrait', getAlwaysOnTop: async () => false,
   getSettings: async () => ({ ...defaults, ...clone(state.settings) }),
   saveSettings: guarded(async patch => {
@@ -306,7 +306,7 @@ Object.assign(api, {
       entry.media = await prepareMedia(payload.vid, payload.quality || 'auto', entry.controller.signal, (phase,stats={}) => {
         const percent = phase === 'decrypting' ? 100 : stats.total > 0 ? Math.min(100,Math.round(stats.received/stats.total*100)) : 0;
         emit('onOnlinePlayProgress', { requestId: payload.requestId, vid: payload.vid, phase, percent, ...stats });
-      }, true);
+      }, true, payload.seriesId);
       if (entry.controller.signal.aborted || online.get(payload.requestId) !== entry) {
         URL.revokeObjectURL(entry.media.url); Native.deleteMedia(entry.media.token);
         throw Object.assign(new Error('已取消'), { code: 'ERR_CANCELED' });

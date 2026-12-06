@@ -1,10 +1,11 @@
 import request from './transport.js';
 const SITE = 'https://hongguoduanju.com';
+const WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 export async function website(path, signal) {
   let url = new URL(path, SITE);
   for (let hops = 0; hops < 4; hops++) {
     if (url.origin !== SITE || url.username || url.password) throw new Error('官网跳转地址不受支持');
-    const response = await request({url:url.href,signal,timeout:12000});
+    const response = await request({url:url.href,signal,timeout:12000,headers:{'User-Agent':WEB_UA,Accept:'text/html,application/xhtml+xml'}});
     if ([301,302,303,307,308].includes(response.status) && response.headers?.location) {
       url = new URL(response.headers.location,url); continue;
     }
@@ -39,7 +40,10 @@ function playerData(html, sid) {
 export function parseDetail(html, sid) {
   const data = playerData(html, sid), detail = data.seriesDetail;
   const vids = detail.vid_list;
-  if (!Array.isArray(vids) || !vids.length || vids.length > 2000 || vids.some(id => !/^\d{1,30}$/.test(String(id))) || new Set(vids.map(String)).size !== vids.length) throw new Error('官网分集列表无效');
+  // 8.5 起官网分集改为 v1_ token；只接受官网 token 或老式数字 id。
+  if (!Array.isArray(vids) || !vids.length || vids.length > 2000
+      || vids.some(id => !/^(?:\d{1,30}|v\d+_[A-Za-z0-9_-]{8,128})$/.test(String(id)))
+      || new Set(vids.map(String)).size !== vids.length) throw new Error('官网分集列表无效');
   return {
     series_id: sid, series_title: String(detail.series_name || '未命名短剧'),
     cover: String(detail.series_cover || ''), description: String(detail.series_intro || ''),
