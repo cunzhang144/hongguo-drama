@@ -1,4 +1,4 @@
-// Hongguo Drama 8.5: desktop runtime; server entry is server/index.cjs.
+// Hongguo Drama 8.5 official release: desktop runtime; server entry is server/index.cjs.
 /**
  * main.js - 红果短剧 6.2 下载器（独立版）主进程
  *
@@ -65,6 +65,7 @@ const { createAccountController } = require('./src/native/account-controller');
 const { episodeDisplayTitle } = require('./src/native/xifan');
 const store = require('./src/store');
 const watchHistory = require('./src/native/watch-history');
+const { normalizeCoverUrl } = require('./src/native/cover-url');
 const { createAccountService, safeMessage: accountSafeMessage } = require('./src/native/account-session');
 const seriesSearch = require('./src/native/series-search');
 const { searchHongguo } = require('./src/native/hongguo-search');
@@ -523,6 +524,16 @@ function invalidateSeriesProgress() {
 
 function loadSeriesRegistry() {
   seriesRegistry = store.getSeries() || [];
+  for (const s of seriesRegistry) {
+    if (s && typeof s === 'object') {
+      s.cover = normalizeCoverUrl(s.cover);
+      if (Array.isArray(s.episodes)) {
+        for (const e of s.episodes) {
+          if (e && typeof e === 'object') e.cover = normalizeCoverUrl(e.cover);
+        }
+      }
+    }
+  }
 }
 
 function saveSeriesRegistry() {
@@ -541,7 +552,7 @@ function upsertSeriesRegistry(data) {
   const entry = {
     series_id: sid,
     series_title: data.series_title || '未命名短剧',
-    cover: data.cover || '',
+    cover: normalizeCoverUrl(data.cover),
     total: data.episodes.length,
     content_type: data.content_type || '',
     web_accessible_episodes: data.web_accessible_episodes ?? null,
@@ -549,7 +560,7 @@ function upsertSeriesRegistry(data) {
       vid: String(e.vid),
       vid_index: e.vid_index || 0,
       title: e.title || '',
-      cover: e.cover || '',
+      cover: normalizeCoverUrl(e.cover),
       content_type: e.content_type || data.content_type || '',
       web_available: e.web_available ?? null,
       locked: e.locked === true,
@@ -1226,6 +1237,13 @@ async function executeHongguoDownload(task) {
     if (task.writer === writer) delete task.writer;
   }
 }
+
+const { createPlaybackGpuState } = require('./src/native/playback-gpu.cjs');
+const playbackGpu = createPlaybackGpuState(process.platform, process.versions.chrome,
+  () => app.getGPUFeatureStatus(), state => sendToRenderer('playback-gpu-state', state));
+app.on('child-process-gone', (_event, details) => playbackGpu.childGone(details));
+app.on('gpu-info-update', () => playbackGpu.infoUpdated());
+ipcMain.handle('get-playback-gpu-state', () => playbackGpu.snapshot());
 
 // 向渲染进程发送事件
 function sendToRenderer(channel, payload) {
@@ -5519,45 +5537,45 @@ ipcMain.handle('get-episode-danmaku', async (_event, options) => {
 });
 
 function applyInterfaceLanguage(language) {
-  const label = (zh, en) => language === 'en' ? en : zh;
-  const appName = label(APP_TITLE, IS_PREVIEW ? 'Hongguo Drama Preview' : 'Hongguo Drama');
+  const label = (zhCN, en, zhTW = zhCN) => language === 'en' ? en : language === 'zh-TW' ? zhTW : zhCN;
+  const appName = label(APP_TITLE, IS_PREVIEW ? 'Hongguo Drama Preview' : 'Hongguo Drama', IS_PREVIEW ? '紅果短劇預覽版' : '紅果短劇');
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle?.(appName);
   if (process.platform !== 'darwin') return;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: appName, submenu: [
-      { role: 'about', label: label(`关于${APP_TITLE}`, `About ${appName}`) },
+      { role: 'about', label: label(`关于${APP_TITLE}`, `About ${appName}`, `關於${appName}`) },
       { type: 'separator' },
-      { role: 'services', label: label('服务', 'Services') },
+      { role: 'services', label: label('服务', 'Services', '服務') },
       { type: 'separator' },
-      { role: 'hide', label: label('隐藏', 'Hide') },
-      { role: 'hideOthers', label: label('隐藏其他应用', 'Hide Others') },
-      { role: 'unhide', label: label('显示全部', 'Show All') },
+      { role: 'hide', label: label('隐藏', 'Hide', '隱藏') },
+      { role: 'hideOthers', label: label('隐藏其他应用', 'Hide Others', '隱藏其他應用程式') },
+      { role: 'unhide', label: label('显示全部', 'Show All', '顯示全部') },
       { type: 'separator' },
-      { role: 'quit', label: label('退出', 'Quit') },
+      { role: 'quit', label: label('退出', 'Quit', '結束') },
     ] },
-    { label: label('编辑', 'Edit'), submenu: [
-      { role: 'undo', label: label('撤销', 'Undo') }, { role: 'redo', label: label('重做', 'Redo') },
+    { label: label('编辑', 'Edit', '編輯'), submenu: [
+      { role: 'undo', label: label('撤销', 'Undo', '還原') }, { role: 'redo', label: label('重做', 'Redo', '重做') },
       { type: 'separator' },
-      { role: 'cut', label: label('剪切', 'Cut') }, { role: 'copy', label: label('复制', 'Copy') },
-      { role: 'paste', label: label('粘贴', 'Paste') }, { role: 'selectAll', label: label('全选', 'Select All') },
+      { role: 'cut', label: label('剪切', 'Cut', '剪下') }, { role: 'copy', label: label('复制', 'Copy', '複製') },
+      { role: 'paste', label: label('粘贴', 'Paste', '貼上') }, { role: 'selectAll', label: label('全选', 'Select All', '全選') },
     ] },
-    { label: label('视图', 'View'), submenu: [
-      { label: label('实际大小', 'Actual Size'), accelerator: 'CmdOrCtrl+0', click: () => changeMainWindowZoom('reset') },
-      { label: label('放大', 'Zoom In'), accelerator: 'CmdOrCtrl+Plus', click: () => changeMainWindowZoom('in') },
-      { label: label('缩小', 'Zoom Out'), accelerator: 'CmdOrCtrl+-', click: () => changeMainWindowZoom('out') },
-      { type: 'separator' }, { role: 'togglefullscreen', label: label('全屏', 'Full Screen') },
+    { label: label('视图', 'View', '檢視'), submenu: [
+      { label: label('实际大小', 'Actual Size', '實際大小'), accelerator: 'CmdOrCtrl+0', click: () => changeMainWindowZoom('reset') },
+      { label: label('放大', 'Zoom In', '放大'), accelerator: 'CmdOrCtrl+Plus', click: () => changeMainWindowZoom('in') },
+      { label: label('缩小', 'Zoom Out', '縮小'), accelerator: 'CmdOrCtrl+-', click: () => changeMainWindowZoom('out') },
+      { type: 'separator' }, { role: 'togglefullscreen', label: label('全屏', 'Full Screen', '全螢幕') },
     ] },
-    { label: label('窗口', 'Window'), submenu: [
-      { role: 'minimize', label: label('最小化', 'Minimize') }, { role: 'close', label: label('关闭窗口', 'Close Window') },
+    { label: label('窗口', 'Window', '視窗'), submenu: [
+      { role: 'minimize', label: label('最小化', 'Minimize', '最小化') }, { role: 'close', label: label('关闭窗口', 'Close Window', '關閉視窗') },
       { type: 'separator' },
-      { label: label('回到主窗口', 'Return to Main Window'), accelerator: 'CmdOrCtrl+1', click: () => app.emit('activate') },
-      { label: label('退出隐身小窗', 'Exit Mini Window'), click: () => { stealth.setEnabled(false); syncMainWindowScale(); } },
+      { label: label('回到主窗口', 'Return to Main Window', '回到主視窗'), accelerator: 'CmdOrCtrl+1', click: () => app.emit('activate') },
+      { label: label('退出隐身小窗', 'Exit Mini Window', '離開隱身小窗'), click: () => { stealth.setEnabled(false); syncMainWindowScale(); } },
     ] },
   ]));
 }
 
 ipcMain.handle('set-interface-language', (_event, language) => {
-  if (!['zh-CN', 'en'].includes(language)) return { success: false, error: 'Unsupported interface language' };
+  if (!['zh-CN', 'zh-TW', 'en'].includes(language)) return { success: false, error: 'Unsupported interface language' };
   applyInterfaceLanguage(language);
   return { success: true };
 });

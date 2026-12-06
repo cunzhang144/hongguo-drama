@@ -1,4 +1,4 @@
-// 红果短剧 8.4 正式版：版本及发行状态见 package.json 和 docs/release-8.4.md。
+// 红果短剧 8.5 正式版：版本及发行状态见 package.json 和 docs/release-8.5.md。
 // 红果短剧 6.2：桌面桥接入口，发行说明见 docs/release-6.0.md。
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -65,6 +65,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('app-update-preference', listener);
   },
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
+  getPlaybackGpuState: () => ipcRenderer.invoke('get-playback-gpu-state'),
+  onPlaybackGpuState: cb => {
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('playback-gpu-state', listener);
+    return () => ipcRenderer.removeListener('playback-gpu-state', listener);
+  },
   setInterfaceLanguage: language => ipcRenderer.invoke('set-interface-language', language),
   openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
 
