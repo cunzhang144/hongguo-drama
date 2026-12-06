@@ -4,7 +4,7 @@ import { readLocalLibrary, saveLocalSeries } from '../localLibrary';
 import { Pause, Play } from './icons';
 import {
   SWIPE_GENRES, capSeenList, findPlayableIndex, firstPlayableIndex, formatEpisodeLabel,
-  mergeFeedItems, nextFeedCandidate, resolveSwipeDirection, shouldPrefetchNext,
+  mergeFeedItems, nextFeedCandidate, resolveSwipeDirection,
 } from './swipeRecommendModel.mjs';
 import './SwipeRecommend.css';
 
@@ -18,6 +18,9 @@ const LONG_PRESS_RATE = 4;
 const PREFETCH_RETRY_MS = 15000;
 const SWIPE_LOCK_MS = 500;
 const SAVE_INTERVAL_SECONDS = 5;
+const PREFETCH_AHEAD = 3;
+const HIGH_SPEED_RATE = 2;
+const PREFETCH_QUALITY = '720p';
 
 const IconHeart = ({ size = 20, filled = false }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -118,7 +121,8 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
   const seenRef = useRef(readIdList(SEEN_KEY));
   const hiddenRef = useRef(readIdList(HIDDEN_KEY));
   const requestRef = useRef(null);
-  const prefetchRef = useRef(null);
+  const prefetchRef = useRef([]);
+  const prefetchAheadRef = useRef(null);
   const prefetchFailedRef = useRef(new Map());
   const playTokenRef = useRef(0);
   const feedLoadingRef = useRef(false);
@@ -167,16 +171,19 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
       .catch(() => {});
   }, []);
 
-  const releasePrefetch = useCallback(async () => {
-    const pending = prefetchRef.current;
-    prefetchRef.current = null;
-    setPrefetching(false);
-    if (!pending) return;
+  const releasePendingPrefetch = useCallback(async (pending) => {
     try {
       const result = pending.ready ? pending.result : await pending.promise;
       if (result?.streamId) await releasePlayback({ requestId: pending.requestId, streamId: result.streamId });
     } catch (_) { /* 已自动清理 */ }
   }, []);
+
+  const releasePrefetch = useCallback(async () => {
+    const pendingList = prefetchRef.current;
+    prefetchRef.current = [];
+    setPrefetching(false);
+    await Promise.all(pendingList.map(releasePendingPrefetch));
+  }, [releasePendingPrefetch]);
 
   const stopPlayback = useCallback(({ clear = true } = {}) => {
     const video = videoRef.current;
@@ -227,16 +234,17 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
 
   /** 取播放地址：优先复用预取，失败再单独请求。 */
   const resolveMedia = useCallback(async (ep, seriesId) => {
-    const pending = prefetchRef.current;
-    if (pending && pending.vid === ep.vid) {
-      prefetchRef.current = null;
-      setPrefetching(false);
+    const pendingIndex = prefetchRef.current.findIndex(item => item.vid === ep.vid);
+    const pending = pendingIndex >= 0 ? prefetchRef.current[pendingIndex] : null;
+    if (pending) {
+      prefetchRef.current.splice(pendingIndex, 1);
+      setPrefetching(prefetchRef.current.length > 0);
       if (!pending.ready) window.electronAPI.promoteOnlinePlay({ requestId: pending.requestId }).catch(() => {});
       const result = await pending.promise;
       return { result, requestId: pending.requestId };
     }
     // 与目标集无关的旧预取异步释放，不阻塞本次切集。
-    if (prefetchRef.current) void releasePrefetch();
+    if (prefetchRef.current.length) void releasePrefetch();
     const requestId = crypto.randomUUID();
     let result;
     try {
@@ -294,37 +302,65 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
     setVideoUrl(result.url);
     switchingRef.current = false;
     refreshFavorite();
+    prefetchAheadRef.current?.();
   }, [persistPosition, refreshFavorite, resolveMedia]);
 
-  const prefetchNext = useCallback(() => {
+  /** 维持后 3 集预取；4 倍速下仍能给自动连播留出足够时间。 */
+  const prefetchAhead = useCallback(() => {
     const series = seriesRef.current;
     if (!series) return;
-    const nextIndex = findPlayableIndex(series.episodes, episodeIndexRef.current, 1);
-    if (nextIndex < 0) return;
-    const next = series.episodes[nextIndex];
-    if (prefetchRef.current?.vid === next.vid) return;
-    const failedAt = prefetchFailedRef.current.get(next.vid);
-    if (failedAt && Date.now() - failedAt < PREFETCH_RETRY_MS) return;
-    if (prefetchRef.current) void releasePrefetch();
+    const targets = [];
+    let cursor = episodeIndexRef.current;
+    for (let step = 0; step < PREFETCH_AHEAD; step += 1) {
+      const nextIndex = findPlayableIndex(series.episodes, cursor, 1);
+      if (nextIndex < 0) break;
+      targets.push(series.episodes[nextIndex]);
+      cursor = nextIndex;
+    }
+    const desired = new Set(targets.map(ep => ep.vid));
+    const kept = [];
+    for (const pending of prefetchRef.current) {
+      if (desired.has(pending.vid)) kept.push(pending);
+      else void releasePendingPrefetch(pending);
+    }
+    prefetchRef.current = kept;
+    setPrefetching(kept.some(pending => !pending.ready));
+    // 串行预取，避免同时抢占带宽；一集就绪后再补下一集。
+    if (kept.some(pending => !pending.ready)) return;
+    const next = targets.find(ep => {
+      if (kept.some(pending => pending.vid === ep.vid)) return false;
+      const failedAt = prefetchFailedRef.current.get(ep.vid);
+      return !(failedAt && Date.now() - failedAt < PREFETCH_RETRY_MS);
+    });
+    if (!next) return;
+    // 安卓端优先保证兼容性，预取仍用 auto；桌面高倍速用 720p 换取更大的预取窗口。
+    const highSpeed = !isAndroid() && (videoRef.current?.playbackRate || rateRef.current || 1) >= HIGH_SPEED_RATE;
     const requestId = crypto.randomUUID();
     const pending = { requestId, vid: next.vid, seriesId: series.item.series_id, vidIndex: next.vid_index, ready: false };
-    prefetchRef.current = pending;
+    prefetchRef.current = [...prefetchRef.current, pending];
     setPrefetching(true);
     pending.promise = window.electronAPI.prepareOnlinePlay({
       requestId, vid: next.vid, seriesId: series.item.series_id, vidIndex: next.vid_index,
-      quality: 'auto', prefetch: true,
+      quality: highSpeed ? PREFETCH_QUALITY : 'auto', allowLowerQuality: true, prefetch: true,
     }).then(result => {
       pending.ready = result?.success === true;
       pending.result = result;
-      if (!pending.ready) prefetchFailedRef.current.set(next.vid, Date.now());
-      if (prefetchRef.current === pending) setPrefetching(false);
+      if (!pending.ready) {
+        prefetchFailedRef.current.set(next.vid, Date.now());
+        prefetchRef.current = prefetchRef.current.filter(item => item !== pending);
+      }
+      setPrefetching(prefetchRef.current.some(item => !item.ready));
+      prefetchAheadRef.current?.();
       return result;
     }).catch(() => {
       prefetchFailedRef.current.set(next.vid, Date.now());
-      if (prefetchRef.current === pending) setPrefetching(false);
+      prefetchRef.current = prefetchRef.current.filter(item => item !== pending);
+      setPrefetching(prefetchRef.current.some(item => !item.ready));
+      prefetchAheadRef.current?.();
       return { success: false, error: '预取失败' };
     });
-  }, [releasePrefetch]);
+  }, [releasePendingPrefetch]);
+  prefetchAheadRef.current = prefetchAhead;
 
   /** 打开一部推荐：解析分集（搜索解析 + 分集状态），成功后播第一集可播放的分集。 */
   const openDrama = useCallback(async (candidate) => {
@@ -801,7 +837,7 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
               setStatus(value => (value === 'error' || value === 'loading' ? value : 'paused'));
             }}
             onWaiting={() => setStatus('buffering')}
-            onPlaying={() => { setPlaying(true); setStatus('playing'); }}
+            onPlaying={() => { setPlaying(true); setStatus('playing'); prefetchAhead(); }}
             onTimeUpdate={(event) => {
               const video = event.currentTarget;
               if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -813,10 +849,6 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
                 }
               }
               if (video.currentTime - lastSavedRef.current >= SAVE_INTERVAL_SECONDS) persistPosition(false);
-              if (shouldPrefetchNext({
-                currentTime: video.currentTime, duration: video.duration,
-                already: prefetchRef.current?.vid === seriesRef.current?.episodes?.[findPlayableIndex(seriesRef.current?.episodes || [], episodeIndexRef.current, 1)]?.vid,
-              })) prefetchNext();
             }}
             onEnded={() => {
               persistPosition(true);
@@ -893,7 +925,7 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
         <footer className="swipe-bottom">
           <div className="swipe-title-row">
             <h2>{item?.series_title || t('滑动推荐')}</h2>
-            {prefetching && <span className="swipe-prefetch">{t('预取下一集…')}</span>}
+            {prefetching && <span className="swipe-prefetch">{t('预取后续剧集…')}</span>}
           </div>
           <p className="swipe-meta">{metaLine}</p>
           <div className="swipe-actions-row">

@@ -164,7 +164,8 @@ protocol.registerSchemesAsPrivileged([
 
 /** vid -> { buffer, size, lastUsed, seriesId, vidIndex } */
 const onlineCache = new Map();
-const ONLINE_MAX_BYTES = 300 * 1024 * 1024; // 单集整块读取及缓存淘汰预算，不是进程总内存上限
+// 高倍速观看时一集很快播完，预算需覆盖“当前 + 前 1 + 后 3”约 5 集。
+const ONLINE_MAX_BYTES = 512 * 1024 * 1024; // 单集整块读取及缓存淘汰预算，不是进程总内存上限
 const onlinePreparing = new Map(); // vid -> shared preparation + abort controller
 const onlineWork = new Set(); // Includes canceled work until its resource cleanup finishes.
 

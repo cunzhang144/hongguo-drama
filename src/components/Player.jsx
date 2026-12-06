@@ -1308,7 +1308,9 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
     // 这里只依赖当前元素和版本；media.played 可能因 playing 事件的 React 状态晚一拍而
     // 还没置位，不能让它永久挡住后续分集预取。
     if (cacheNext === false || canPlay === false || prefetchRejectedRef.current || video.paused || media?.version !== mediaVersion.current || media.element !== video) return;
-    const targets = prefetchCandidates(currentIndex);
+    // 3–4 倍速下一集消耗很快，预取窗口从 2 集扩到 3 集。
+    const ahead = (video.playbackRate || 1) >= 2 ? Math.max(PREFETCH_AHEAD, 3) : PREFETCH_AHEAD;
+    const targets = prefetchCandidates(currentIndex, ahead);
     const desired = new Set(targets.map(episode => prefetchKey(activeSeriesId, episode.vid, onlineQuality)));
     const kept = [];
     for (const request of prefetchRef.current) {
