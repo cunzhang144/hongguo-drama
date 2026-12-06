@@ -404,20 +404,59 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
     }
   }, [loadFeed, openDrama, persistPosition, stopPlayback]);
 
-  const goNext = useCallback(() => {
+  /** 一集播完自动续下一集；整部播完才进入下一部推荐。 */
+  const nextEpisode = useCallback(() => {
     const series = seriesRef.current;
-    if (!series) return;
+    if (!series) { void nextDrama(); return; }
     const next = findPlayableIndex(series.episodes, episodeIndexRef.current, 1);
     if (next >= 0) playEpisode(next);
-    else nextDrama({ fromEnded: true });
+    else void nextDrama({ fromEnded: true });
   }, [nextDrama, playEpisode]);
 
-  const goPrevious = useCallback(() => {
+  /** 上下滑切推荐：一次换一部剧，不再在当前剧里逐集滑动。 */
+  const goNext = useCallback(() => { void nextDrama(); }, [nextDrama]);
+
+  const goPrevious = useCallback(async () => {
+    if (dramaLoadingRef.current) return;
+    const index = feedIndexRef.current - 1;
+    const candidate = index >= 0 ? feedRef.current[index] : null;
+    if (!candidate || hiddenRef.current.has(String(candidate.series_id))) return;
+    dramaLoadingRef.current = true;
+    try {
+      persistPosition(false);
+      stopPlayback();
+      setEpisodes([]);
+      setEpisodeIndex(-1);
+      episodeIndexRef.current = -1;
+      seriesRef.current = null;
+      setStatus('loading');
+      setError('');
+      await openDrama({ item: candidate, index });
+    } catch (error) {
+      setStatus('error');
+      setError(error.message || '加载推荐失败');
+    } finally {
+      dramaLoadingRef.current = false;
+    }
+  }, [openDrama, persistPosition, stopPlayback]);
+
+  /** 进入播放页，查看并播放整部剧集。 */
+  const openFullSeries = useCallback(async () => {
     const series = seriesRef.current;
-    if (!series) return;
-    const previous = findPlayableIndex(series.episodes, episodeIndexRef.current, -1);
-    if (previous >= 0) playEpisode(previous);
-  }, [playEpisode]);
+    const episode = series?.episodes?.[episodeIndexRef.current];
+    if (!series || !episode) return;
+    try {
+      const result = await window.electronAPI.playSeries({
+        seriesId: series.item.series_id,
+        vidIndex: episode.vid_index,
+        resume: false,
+      });
+      if (!result?.success) throw new Error(result?.error || '打开剧集失败，请重试');
+    } catch (error) {
+      setStatus('error');
+      setError(error.message || '打开剧集失败，请重试');
+    }
+  }, []);
 
   const start = useCallback(async () => {
     setStatus('loading');
@@ -610,7 +649,7 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
     else video.pause();
   };
 
-  // 手势：全屏下 1/3 区域横向拖动调进度；长按 0.3s 4 倍速；其他区域上下滑切集。
+  // 手势：全屏下 1/3 区域横向拖动调进度；长按 0.3s 4 倍速；其他区域上下滑切下一部/上一部推荐。
   const clearLongPress = () => {
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = null;
@@ -717,6 +756,11 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
     return `${formatEpisodeLabel(currentEpisode, episodeIndex)} · 共 ${episodes.length} 集`;
   }, [currentEpisode, episodeIndex, episodes.length]);
 
+  const displayTags = useMemo(
+    () => (item?.tags || []).filter(tag => !/^第\s*\d+\s*集$/.test(String(tag))),
+    [item],
+  );
+
   const retry = () => {
     if (!seriesRef.current) { void start(); return; }
     void playEpisode(episodeIndexRef.current);
@@ -776,7 +820,7 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
             }}
             onEnded={() => {
               persistPosition(true);
-              goNext();
+              nextEpisode();
             }}
             onError={() => { setStatus('error'); setError('片源加载失败，请重试或换一部'); }}
           >
@@ -852,7 +896,12 @@ export default function SwipeRecommend({ active = true, onNavigate }) {
             {prefetching && <span className="swipe-prefetch">{t('预取下一集…')}</span>}
           </div>
           <p className="swipe-meta">{metaLine}</p>
-          {!!(item?.tags || []).length && <p className="swipe-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</p>}
+          <div className="swipe-actions-row">
+            <button type="button" className="swipe-open-series" onClick={() => void openFullSeries()}>
+              {t('看全集')} <span aria-hidden="true">›</span>
+            </button>
+          </div>
+          {!!displayTags.length && <p className="swipe-tags">{displayTags.map(tag => <span key={tag}>{tag}</span>)}</p>}
           {!!item?.description && <p className="swipe-desc">{item.description}</p>}
           <div className="swipe-progress-row">
             <button type="button" className="swipe-play" onClick={togglePlay} aria-label={t(playing ? '暂停' : '播放')}>

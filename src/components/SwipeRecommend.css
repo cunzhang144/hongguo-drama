@@ -147,6 +147,26 @@
   text-shadow: 0 2px 12px rgba(0,0,0,.6);
 }
 .swipe-prefetch { font-size: 11px; color: rgba(255,255,255,.6); }
+.swipe-actions-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.swipe-open-series {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.34);
+  background: rgba(255,255,255,.12);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background .15s ease, border-color .15s ease, transform .12s ease;
+}
+.swipe-open-series:hover { background: rgba(255,255,255,.2); border-color: rgba(255,255,255,.6); }
+.swipe-open-series:active { transform: scale(.97); }
+
 .swipe-meta { margin: 0; font-size: 13px; color: rgba(255,255,255,.78); }
 .swipe-tags { margin: 2px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .swipe-tags span {

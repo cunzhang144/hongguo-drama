@@ -22,8 +22,8 @@ for (const flags of [{ prerelease: true }, { draft: true }]) {
 }
 const pkg = require('../package.json');
 const lock = require('../package-lock.json');
-assert.equal(pkg.version, '8.5.0', 'Current source release target must be 8.5.0');
-assert.equal(pkg.build.buildVersion, '8.5.1', 'Current desktop build target must be 8.5.1');
+assert.equal(pkg.version, '8.6.0', 'Current source release target must be 8.6.0');
+assert.equal(pkg.build.buildVersion, '8.6.1', 'Current desktop build target must be 8.6.1');
 assert.equal(lock.version, pkg.version, 'Lockfile version must match the release');
 assert.equal(lock.packages[''].version, pkg.version, 'Lockfile root package must match the release');
 assert.match(pkg.version, /^\d+\.\d+\.0$/, 'Release versions use two public components and an internal zero patch');
@@ -166,5 +166,7 @@ assert.equal(availableRelease({ tag_name: 'v8.4' }, '8.3.0').version, '8.4');
 for (const current of ['8.4', '8.4.0']) for (const tag of ['v8.4', '8.4', 'v8.4.0', '8.4.0']) assert.equal(availableRelease({ tag_name: tag }, current), null);
 assert.equal(availableRelease({ tag_name: 'v8.5' }, '8.4.0').version, '8.5');
 for (const current of ['8.5', '8.5.0']) for (const tag of ['v8.5', '8.5', 'v8.5.0', '8.5.0']) assert.equal(availableRelease({ tag_name: tag }, current), null);
+assert.equal(availableRelease({ tag_name: 'v8.6' }, '8.5.0').version, '8.6');
+for (const current of ['8.6', '8.6.0']) for (const tag of ['v8.6', '8.6', 'v8.6.0', '8.6.0']) assert.equal(availableRelease({ tag_name: tag }, current), null);
 
-console.log(`PASS ${checks} version pairs, equivalent versions, invalid versions and unpublished releases (8.5)`);
+console.log(`PASS ${checks} version pairs, equivalent versions, invalid versions and unpublished releases (8.6)`);

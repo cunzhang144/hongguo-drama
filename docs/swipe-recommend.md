@@ -1,14 +1,14 @@
 # 滑动推荐（Swipe Recommend）
 
-对齐红果手机 App「推荐」tab 的桌面实现：单列全屏竖屏、上下滑切集、播完自动连播、整剧播完切下一部推荐，推荐流使用 App 个性化 landpage 接口。
+对齐红果手机 App「推荐」tab 的桌面实现：单列全屏竖屏、上下滑切剧、单集播完自动连播、整剧播完切下一部推荐，推荐流使用 App 个性化 landpage 接口。
 
 ## 1. 功能范围（v1）
 
 - 新增侧边栏页面「滑动推荐」（`src/components/SwipeRecommend.jsx`）。
 - 推荐来源：App `POST /reading/distribution/category/landpage/v/`（经 `src/native/hongguo-app-catalog.js` 的签名与游标实现），支持 **综合 / 真人剧 / 漫剧 / AI剧** 四种流；综合为三路交错。
 - 交互：
-  - 滚轮/触控板累计位移、`↑/↓`、`J/K`、竖直拖拽 → 上一集/下一集。
-  - 一集播完自动下一集；整剧播完自动切下一部推荐（第 1 集）。
+  - 滚轮/触控板累计位移、`↑/↓`、`J/K`、竖直拖拽 → 上一部/下一部推荐。
+  - 一集播完自动下一集；整剧播完自动切下一部推荐（第 1 集）。底部「看全集」按钮进入播放页查看整部剧集。
   - `Space` 播放/暂停、`←/→` ±5 秒、`F` 全屏、`M` 静音、`L` 收藏、`S` 不感兴趣。
   - 右侧栏：收藏、选集、不感兴趣、静音、全屏；底部剧名/集数/简介/进度条。
 - 预取：播放到 70% 或剩余 ≤10 秒时预取下一集（`prepareOnlinePlay({prefetch:true})`），切换时 promote，离开时 release。
@@ -94,7 +94,8 @@ npm run test:swipe
 - [ ] `npm run test:swipe` 全绿（队列去重、切集边界、预取阈值、滚轮方向）。
 - [ ] `npm run check:swipe` 通过。
 - [ ] 开发模式：滑动推荐首屏 15–30 部，滚轮/↑↓ 连切 ≥2 部剧各 ≥3 集。
-- [ ] 一集播完自动下一集；整剧末集播完自动下一部。
+- [x] 一集播完自动下一集；整剧末集播完自动下一部。
+- [x] 上下滑一次切换一部剧；底部「看全集」进入整部剧集。
 - [ ] 切到其他页面音频停止；返回后按原进度续播。
 - [ ] 综合/真人/漫剧/AI 四类均能出流并播放。
 - [ ] 不感兴趣后当前剧不再出现（`hongguo:swipe:hidden:v1`）。
@@ -103,19 +104,19 @@ npm run test:swipe
 ## 6. 当前自建通道（本机已落地）
 
 - fork：`https://github.com/cunzhang144/hongguo-drama`（分支 `swipe`）
-- Release：`v8.5.0`（基于上游 8.5，安装包 + `latest.yml` + SHA256）
+- Release：`v8.6.0`（基于上游 8.5，安装包 + `latest.yml` + SHA256）
 - 客户端更新源：`src/native/repo-info.js` 统一提供 owner/repo，默认 `cunzhang144/hongguo-drama`；
   `app-update.yml`、electron-updater feed、检查更新 API/发布页、公告地址都从这里取。
   可用 `HONGGUO_REPO_OWNER` / `HONGGUO_REPO_NAME` 覆盖，便于再次迁移。
-- 已安装版本：`8.5.0`（build 8.5.1），`D:\Apps\hongguo-downloader`；更新检查已验证返回本 fork 的 Release URL。
+- 已安装版本：`8.6.0`（build 8.6.1），`D:\Apps\hongguo-downloader`；更新检查已验证返回本 fork 的 Release URL。
 
 ### 发新版本
 
-1. 改 `package.json`、`package-lock.json` 与各 `artifactName` 到下一个 `X.Y.0`（如 `8.5.0`），`buildVersion` 同步。
+1. 改 `package.json`、`package-lock.json` 与各 `artifactName` 到下一个 `X.Y.0`（如 `8.6.0`），`buildVersion` 同步。
 2. `npm run check:swipe && npm run test:swipe`。
-3. 打 tag（如 `v8.5.0`）推送：`swipe-release` 工作流取 ffmpeg、构建 NSIS 并上传 Actions Artifacts（构建校验）。
+3. 打 tag（如 `v8.6.0`）推送：`swipe-release` 工作流取 ffmpeg、构建 NSIS 并上传 Actions Artifacts（构建校验）。
 4. 正式发布：本地 `npm run build:swipe`（使用官方 media 工具与 `build/sdk-playback/win32-x64/hongguo-sdk-playback.exe`，功能完整），
-   然后 `gh release upload v8.5.0 -R <owner>/<repo> dist/* --clobber` 替换 Release 资产。
+   然后 `gh release upload v8.6.0 -R <owner>/<repo> dist/* --clobber` 替换 Release 资产。
    CI 主机缺少 librempeg，因此不让 CI 直接覆盖可用安装包。
 
 ## 7. 上游同步
