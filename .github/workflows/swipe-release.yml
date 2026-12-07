@@ -63,4 +63,16 @@ jobs:
           name: hongguo-swipe-windows
           path: |
             dist/*.exe
+            dist/*.blockmap
             dist/latest.yml
+
+      # 打 v* tag 即自动发布安装包与 latest.yml，桌面端 electron-updater 直接可更新。
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
+          fail_on_unmatched_files: true

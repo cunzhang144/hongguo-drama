@@ -72,6 +72,7 @@ def main():
         (assets/'style.css').write_text((assets/'style.css').read_text(encoding='utf-8') + '\n' + (ROOT/'tv.css').read_text(encoding='utf-8'))
         xml = (ROOT/'app/src/main/AndroidManifest.xml').read_text(encoding='utf-8')
         xml = xml.replace('package="io.github.hongguo.personal"',f'package="{package_name}"').replace('android:versionCode="2"',f'android:versionCode="{version_code}"').replace('android:versionName="1.1"',f'android:versionName="{version}"')
+        xml = xml.replace('io.github.hongguo.personal.updates', f'{package_name}.updates')
         xml = xml.replace('<application ', '<uses-feature android:name="android.software.leanback" android:required="true" /><uses-feature android:name="android.hardware.touchscreen" android:required="false" /><application android:banner="@drawable/tv_banner" ')
         xml = xml.replace('android:label="红果·自用"','android:label="红果短剧 TV"').replace('android:name=".MainActivity"','android:name="io.github.hongguo.personal.MainActivity" android:screenOrientation="landscape"')
         xml = xml.replace('android.intent.category.LAUNCHER','android.intent.category.LEANBACK_LAUNCHER')
@@ -81,6 +82,7 @@ def main():
     elif standalone:
         xml = (ROOT/'app/src/main/AndroidManifest.xml').read_text(encoding='utf-8')
         xml = xml.replace('package="io.github.hongguo.personal"',f'package="{package_name}"').replace('android:versionCode="2"',f'android:versionCode="{version_code}"').replace('android:versionName="1.1"',f'android:versionName="{version}"')
+        xml = xml.replace('io.github.hongguo.personal.updates', f'{package_name}.updates')
         xml = xml.replace('android:label="红果·自用"','android:label="红果·自用 新版"').replace('android:name=".MainActivity"','android:name="io.github.hongguo.personal.MainActivity"')
         manifest.write_text(xml, encoding='utf-8')
     run(['node',ROOT/'bundle.cjs',*(['--tv'] if tv else [])],env)

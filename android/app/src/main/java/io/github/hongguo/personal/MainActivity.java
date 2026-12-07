@@ -602,6 +602,84 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** 同步下载新版 APK 到应用缓存；文件通过 UpdateProvider 交给系统安装器。 */
+        @JavascriptInterface public String downloadUpdate(String url, String version) throws Exception {
+            if (closed) throw new IOException("应用已退出");
+            URL source = new URL(url);
+            String host = source.getHost();
+            if (!"https".equals(source.getProtocol()) || !(host.equals("github.com") || host.endsWith(".githubusercontent.com") || host.equals("objects.githubusercontent.com"))) {
+                throw new IOException("更新地址不受信任");
+            }
+            if (!String.valueOf(version).matches("[0-9.]{1,20}")) throw new IOException("更新版本无效");
+            File dir = new File(getCacheDir(), "updates");
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建更新目录");
+            File target = new File(dir, "hongguo-android-" + version + ".apk");
+            File part = new File(dir, target.getName() + ".part");
+            HttpURLConnection connection = (HttpURLConnection) source.openConnection();
+            connection.setInstanceFollowRedirects(true);
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(60000);
+            connection.setRequestProperty("User-Agent", "Hongguo-Android-Updater");
+            connection.setRequestProperty("Accept", "application/vnd.android.package-archive");
+            try {
+                int status = connection.getResponseCode();
+                if (status != 200) throw new IOException("下载失败（HTTP " + status + "）");
+                String finalHost = connection.getURL().getHost();
+                if (!(finalHost.equals("github.com") || finalHost.endsWith(".githubusercontent.com") || finalHost.equals("objects.githubusercontent.com"))) {
+                    throw new IOException("更新跳转地址不受信任");
+                }
+                long total = connection.getContentLengthLong();
+                if (total > 32L * 1024 * 1024) throw new IOException("更新包过大");
+                long received = 0;
+                try (InputStream input = connection.getInputStream(); OutputStream output = new FileOutputStream(part)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    for (int read; (read = input.read(buffer)) > 0; ) {
+                        received += read;
+                        if (received > 32L * 1024 * 1024) throw new IOException("更新包过大");
+                        output.write(buffer, 0, read);
+                    }
+                }
+                if (received < 64 * 1024 || total > 0 && received != total) throw new IOException("更新包下载不完整");
+                if (target.exists() && !target.delete()) throw new IOException("无法替换旧更新包");
+                if (!part.renameTo(target)) throw new IOException("无法保存更新包");
+                return target.getAbsolutePath();
+            } finally {
+                connection.disconnect();
+                if (part.exists()) part.delete();
+            }
+        }
+
+        @JavascriptInterface public void installUpdate(final String path) {
+            if (closed) return;
+            runOnUiThread(() -> {
+                try {
+                    File dir = new File(getCacheDir(), "updates");
+                    File file = new File(String.valueOf(path));
+                    String canonical = file.getCanonicalPath(), root = dir.getCanonicalPath() + File.separator;
+                    if (!canonical.startsWith(root) || !file.isFile()) throw new IOException("更新包不存在");
+                    Uri uri = Uri.parse("content://" + getPackageName() + ".updates/" + file.getName());
+                    android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                        .setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception error) {
+                    web.evaluateJavascript("window.__nativeUpdateInstallError && window.__nativeUpdateInstallError(" + JSONObject.quote(error.getMessage() || "无法启动安装器") + ")", null);
+                }
+            });
+        }
+
+        @JavascriptInterface public void openExternalUrl(String url) {
+            if (closed) return;
+            runOnUiThread(() -> {
+                try {
+                    URL target = new URL(String.valueOf(url));
+                    if (!"https".equals(target.getProtocol())) throw new IOException("仅支持 HTTPS 地址");
+                    startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(target.href)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (Exception ignored) { /* 无效链接不处理 */ }
+            });
+        }
+
         @JavascriptInterface public boolean secureStorageAvailable() { if (closed) return false; try { return accountKey() != null; } catch (Exception error) { return false; } }
         @JavascriptInterface public String seal(String text) throws Exception {
             requireBusinessOpen();

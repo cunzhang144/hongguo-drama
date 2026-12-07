@@ -12,6 +12,9 @@ import * as history from '../../src/native/watch-history.js';
 import { website, parseDetail } from '../web/public.js';
 import { prepareMedia } from './media.js';
 import contract from '../build/contract.json';
+import request from '../web/transport.js';
+
+const APP_VERSION = '1.5.0';
 
 const syncOrientation = () => document.documentElement.classList.toggle('device-landscape', window.innerWidth > window.innerHeight);
 syncOrientation();
@@ -30,7 +33,7 @@ const api = Object.fromEntries(contract.map(name => [name, name.startsWith('on')
 const defaults = { root: '应用私有下载目录', download_quality: 'auto', cache_next_episode: true,
   compat_mode: false, auto_delete_watched: false, show_danmaku_controls: true, max_concurrent: 1,
   picture_in_picture_mode: 'native', export_text: [], download_metadata: false,
-  search_app_enabled: false, watch_updates_enabled: true, watch_sequels_enabled: true, app_updates_enabled: false };
+  search_app_enabled: false, watch_updates_enabled: true, watch_sequels_enabled: true, app_updates_enabled: true };
 let state;
 try {
   const raw = Native.readState();
@@ -182,13 +185,109 @@ async function enqueue(payload) {
   return { success: true, added, count: added };
 }
 
+// ===== 应用内更新：查询 fork 的 android-v* Release，下载并交给系统安装器 =====
+const ANDROID_RELEASES_API = 'https://api.github.com/repos/cunzhang144/hongguo-drama/releases?per_page=20';
+const ANDROID_RELEASES_MIRROR = 'https://gh-proxy.com/' + ANDROID_RELEASES_API;
+let updateRelease = null;
+let updateCheckedAt = 0;
+let updateState = { supported: true, status: 'idle', percent: 0, version: null, error: '', path: '', downloaded: false };
+const setUpdateState = patch => {
+  updateState = { ...updateState, ...patch };
+  emit('onAppUpdateState', clone(updateState));
+  return updateState;
+};
+const versionParts = value => String(value || '').split('.').map(part => Number(part) || 0);
+const newerVersion = (left, right) => {
+  const a = versionParts(left), b = versionParts(right);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+};
+async function readReleases() {
+  let response;
+  try {
+    response = await request({ url: ANDROID_RELEASES_API, timeout: 10000,
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Hongguo-Android-Updater' } });
+  } catch (_) {
+    response = await request({ url: ANDROID_RELEASES_MIRROR, timeout: 12000,
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Hongguo-Android-Updater' } });
+  }
+  if (response?.status !== 200) throw new Error('更新服务器暂不可用');
+  const list = JSON.parse(response.data || '[]');
+  if (!Array.isArray(list)) throw new Error('更新信息格式异常');
+  return list;
+}
+async function checkAndroidUpdate() {
+  if (Date.now() - updateCheckedAt > 10 * 60 * 1000) {
+    const releases = await readReleases();
+    let best = null;
+    for (const release of releases) {
+      if (!release || release.draft || release.prerelease) continue;
+      const match = /^android-v(\d+\.\d+(?:\.\d+)?)$/.exec(String(release.tag_name || ''));
+      if (!match) continue;
+      const asset = (release.assets || []).find(item => /\.apk$/i.test(String(item?.name || '')) && item?.browser_download_url);
+      if (!asset) continue;
+      if (!best || newerVersion(match[1], best.version)) {
+        best = { version: match[1], url: asset.browser_download_url, page: release.html_url || '', notes: release.body || '' };
+      }
+    }
+    updateRelease = best;
+    updateCheckedAt = Date.now();
+  }
+  if (!updateRelease || !newerVersion(updateRelease.version, APP_VERSION)) return null;
+  return updateRelease;
+}
+
 Object.assign(api, {
   platform: 'android',
-  getAppInfo: async () => ({ version: '1.4.1', appName: '红果·自用', platform: 'android', brand: '红果短剧', mobile: true }),
+  getAppInfo: async () => ({ version: APP_VERSION, appName: '红果·自用', platform: 'android', brand: '红果短剧', mobile: true }),
+  checkAppUpdate: async () => {
+    if (state.settings.app_updates_enabled === false) return { enabled: false, release: null, error: '' };
+    try {
+      const release = await checkAndroidUpdate();
+      return { enabled: true, release, error: '' };
+    } catch (error) {
+      return { enabled: true, release: null, error: error.message || '暂时无法检查更新，请稍后重试。' };
+    }
+  },
+  openAppUpdate: async () => {
+    Native.openExternalUrl(updateRelease?.page || 'https://github.com/cunzhang144/hongguo-drama/releases');
+    return success();
+  },
+  getAppUpdateState: async () => clone(updateState),
+  downloadAppUpdate: guarded(async () => {
+    const release = updateRelease || await checkAndroidUpdate();
+    if (!release) return { success: false, error: '已是最新版本' };
+    setUpdateState({ status: 'downloading', percent: 0, version: release.version, error: '', downloaded: false });
+    try {
+      const path = Native.downloadUpdate(release.url, release.version);
+      setUpdateState({ status: 'downloaded', percent: 100, version: release.version, path, downloaded: true });
+      return { success: true, state: clone(updateState) };
+    } catch (error) {
+      setUpdateState({ status: 'error', error: error.message || '下载更新失败', version: release.version });
+      return { success: false, error: error.message || '下载更新失败', state: clone(updateState) };
+    }
+  }),
+  cancelAppUpdate: async () => {
+    if (updateState.status !== 'downloading') setUpdateState({ status: 'idle', percent: 0, error: '', path: '', downloaded: false });
+    return { success: true, state: clone(updateState) };
+  },
+  installAppUpdate: async () => {
+    if (!updateState.path) return { success: false, error: '请先下载更新包', state: clone(updateState) };
+    try {
+      Native.installUpdate(updateState.path);
+      setUpdateState({ status: 'installing' });
+      return { success: true, state: clone(updateState) };
+    } catch (error) {
+      setUpdateState({ status: 'error', error: error.message || '无法启动安装器' });
+      return { success: false, error: error.message || '无法启动安装器', state: clone(updateState) };
+    }
+  },
   getWindowLayout: async () => 'portrait', getAlwaysOnTop: async () => false,
   getSettings: async () => ({ ...defaults, ...clone(state.settings) }),
   saveSettings: guarded(async patch => {
-    const allowed = ['download_quality','cache_next_episode','auto_delete_watched','show_danmaku_controls','watch_updates_enabled','watch_sequels_enabled','search_app_enabled'];
+    const allowed = ['download_quality','cache_next_episode','auto_delete_watched','show_danmaku_controls','watch_updates_enabled','watch_sequels_enabled','search_app_enabled','app_updates_enabled'];
     if (Object.keys(patch).some(key => !allowed.includes(key))) throw new Error('此设置尚未接入安卓，未保存');
     for (const [key,value] of Object.entries(patch)) {
       if (key === 'download_quality' ? !['auto','720p','1080p'].includes(value) : typeof value !== 'boolean') throw new Error('设置值无效，未保存');
@@ -433,6 +532,7 @@ window.pausePlayback = () => {
   videos.forEach(video => video.pause());
   Native.awake(false);
 };
+window.__nativeUpdateInstallError = message => setUpdateState({ status: 'error', error: String(message || '无法启动安装器') });
 document.addEventListener('visibilitychange', () => { if (document.hidden) window.pausePlayback(); });
 document.addEventListener('play', event => { if (event.target.tagName === 'VIDEO') Native.awake(true); }, true);
 const videoTelemetry = new WeakMap();

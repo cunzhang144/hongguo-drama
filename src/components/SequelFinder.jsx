@@ -1,7 +1,7 @@
 import { t, useLanguage } from '../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 
-export default function SequelFinder({ seriesId, active = true, timeoutMs = 25000 }) {
+export default function SequelFinder({ seriesId, active = true, timeoutMs = 25000, inline = false, autoFind = false }) {
   useLanguage();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -66,6 +66,16 @@ export default function SequelFinder({ seriesId, active = true, timeoutMs = 2500
     }
   };
 
+  const findRef = useRef(null);
+  findRef.current = find;
+
+  // 到达本季最后一集时自动查一次下一季；只在剧集/激活状态变化时触发。
+  useEffect(() => {
+    if (!inline || !autoFind || !active || !seriesId) return;
+    findRef.current?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inline, autoFind, active, seriesId]);
+
   const play = async (sequel) => {
     if (openingRef.current) return;
     openingRef.current = true;
@@ -93,6 +103,47 @@ export default function SequelFinder({ seriesId, active = true, timeoutMs = 2500
   };
 
   if (!active || !seriesId) return null;
+
+  if (inline) {
+    return <section className="sequel-inline" aria-label={t("关联后续剧集")}>
+      <div className="sequel-inline-head">
+        <div>
+          <h3>{t("下一季")}</h3>
+          <p>{t("放在本季最后一集下方，按剧名与季数自动关联，请核对后再播放。")}</p>
+        </div>
+        <button type="button" className="btn btn-outline btn-sm" onClick={find} disabled={loading || !!opening}>
+          {t(loading ? '正在查找…' : open ? '重新查找' : '查找下一季')}
+        </button>
+      </div>
+      {loading && <p className="sequel-inline-status" role="status">{t("正在查找关联的后续剧集…")}</p>}
+      {!!error && <p className="sequel-finder-error" role="alert">{t(error)}</p>}
+      {partial && !loading && <p className="sequel-inline-status" role="status">{t("部分来源未完成，结果可能不完整。")}</p>}
+      {!!results.length && <div className="sequel-inline-list">
+        {results.map(sequel => <button key={sequel.series_id} type="button" className="sequel-card"
+          onClick={() => play(sequel)} disabled={!!opening}
+          aria-label={t(`播放后续剧集《${sequel.series_title}》`)}>
+          {sequel.cover
+            ? <img src={sequel.cover} alt="" loading="lazy" referrerPolicy="no-referrer" />
+            : <span className="sequel-card-cover" aria-hidden="true">{String(sequel.series_title || '剧').slice(0, 1)}</span>}
+          <span className="sequel-card-body">
+            <span className="sequel-card-title">{sequel.series_title}</span>
+            <span className="sequel-card-meta">
+              {Number(sequel.episode_count || sequel.total) > 0 ? t("共 {0} 集", [Number(sequel.episode_count || sequel.total)]) : t("后续剧集")}
+              {opening === sequel.series_id ? t(" · 打开中…") : ''}
+            </span>
+          </span>
+          <span className="sequel-card-play" aria-hidden="true">▶</span>
+        </button>)}
+      </div>}
+      {open && !loading && !results.length && !error && <p className="sequel-inline-status" role="status">
+        {t(partial ? '暂未找到可确认的下一季，可稍后重试。' : '暂未找到下一季，可稍后重试。')}
+      </p>}
+      {!open && !loading && !results.length && <p className="sequel-inline-status">
+        {t("这是本季最后一集，到达片尾时会自动查找；也可以现在手动查找。")}
+      </p>}
+    </section>;
+  }
+
   return <section className="sequel-finder" aria-label={t("查找当前剧的下一季")}>
     <div className="sequel-finder-actions">
       <button type="button" className="btn btn-outline btn-sm" onClick={find} disabled={loading || !!opening}

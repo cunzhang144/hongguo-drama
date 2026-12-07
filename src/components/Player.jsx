@@ -2339,6 +2339,11 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
         })}
       </div>
 
+      {/^[0-9]{6,30}$/.test(String(activeSeriesId)) && (
+        <SequelFinder seriesId={activeSeriesId} active={active && !actionsHidden} inline
+          autoFind={!!episodes.length && currentIndex === episodes[episodes.length - 1].vid_index} />
+      )}
+
       <div className="player-tips">{t("快捷键：")}{SHORTCUT_ACTIONS.map(action => `${formatShortcut(shortcuts[action.id], t)} ${t(action.label)}`).join(' · ')}{t("。可在设置中更改。")}<br />
         <b>{t("未锁定的灰色分集点一下即可在线播放")}</b>{t("（不保存到下载目录）；双击才加入下载队列。 连播时遇到未下载的集会自动转在线播放。")}</div>
 
@@ -2388,10 +2393,8 @@ function Player({ target, onNavigate, onSeriesSelected, onFloatingChange, active
         {/^[0-9]{6,30}$/.test(String(activeSeriesId)) ? (
           <CommunityPanel seriesId={activeSeriesId} episodeId={current?.vid} title={detail?.series_title || ''} cover={detail?.cover || ''}
             trailingAction={<NasDownload seriesId={activeSeriesId} quality={downloadQuality} disabled={qualityLoading} />}>
-            <SequelFinder seriesId={activeSeriesId} active={active && !actionsHidden} />
           </CommunityPanel>
         ) : <div className="player-footer-tools">
-          <SequelFinder seriesId={activeSeriesId} active={active && !actionsHidden} />
           <NasDownload seriesId={activeSeriesId} quality={downloadQuality} disabled={qualityLoading} />
         </div>}
       </div>

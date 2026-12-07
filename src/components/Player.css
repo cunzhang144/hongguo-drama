@@ -93,6 +93,23 @@
 .sequel-finder-list .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .layout-portrait .sequel-finder { max-height: 30%; overflow-y: auto; }
 
+/* 本季最后一集下方的关联后续剧集 */
+.sequel-inline { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.sequel-inline-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.sequel-inline-head h3 { margin: 0; font-size: 14px; }
+.sequel-inline-head p { margin: 4px 0 0; font-size: 11px; line-height: 1.5; color: var(--text-secondary); }
+.sequel-inline-status { margin: 8px 0 0; font-size: 12px; color: var(--text-secondary); }
+.sequel-inline-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 8px; margin-top: 10px; max-height: 220px; overflow-y: auto; }
+.sequel-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-inset); color: var(--text-primary); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.sequel-card:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.sequel-card:disabled { opacity: .65; cursor: progress; }
+.sequel-card img, .sequel-card-cover { width: 48px; height: 64px; flex-shrink: 0; border-radius: 7px; object-fit: cover; background: var(--bg-muted); display: flex; align-items: center; justify-content: center; color: var(--text-secondary); font-weight: 700; }
+.sequel-card-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.sequel-card-title { font-size: 13px; font-weight: 600; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sequel-card-meta { font-size: 11px; color: var(--text-secondary); }
+.sequel-card-play { flex-shrink: 0; font-size: 11px; color: var(--accent-text); }
+.layout-portrait .sequel-inline-list { grid-template-columns: 1fr; max-height: 200px; }
+
 .series-picker-btn.open {
   border-color: var(--accent);
   color: var(--accent);
