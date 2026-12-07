@@ -607,7 +607,7 @@ public class MainActivity extends Activity {
             if (closed) throw new IOException("应用已退出");
             URL source = new URL(url);
             String host = source.getHost();
-            if (!"https".equals(source.getProtocol()) || !(host.equals("github.com") || host.endsWith(".githubusercontent.com") || host.equals("objects.githubusercontent.com"))) {
+            if (!"https".equals(source.getProtocol()) || !(host.equals("github.com") || host.endsWith(".githubusercontent.com") || host.equals("objects.githubusercontent.com") || host.equals("gh-proxy.com") || host.equals("ghfast.top"))) {
                 throw new IOException("更新地址不受信任");
             }
             if (!String.valueOf(version).matches("[0-9.]{1,20}")) throw new IOException("更新版本无效");

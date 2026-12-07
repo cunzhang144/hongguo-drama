@@ -14,7 +14,7 @@ import { prepareMedia } from './media.js';
 import contract from '../build/contract.json';
 import request from '../web/transport.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 
 const syncOrientation = () => document.documentElement.classList.toggle('device-landscape', window.innerWidth > window.innerHeight);
 syncOrientation();
@@ -261,7 +261,13 @@ Object.assign(api, {
     if (!release) return { success: false, error: '已是最新版本' };
     setUpdateState({ status: 'downloading', percent: 0, version: release.version, error: '', downloaded: false });
     try {
-      const path = Native.downloadUpdate(release.url, release.version);
+      let path;
+      try {
+        path = Native.downloadUpdate(release.url, release.version);
+      } catch (_) {
+        // GitHub 直连失败时走镜像；镜像会跳回 githubusercontent，Java 侧仍校验最终域名。
+        path = Native.downloadUpdate('https://gh-proxy.com/' + release.url, release.version);
+      }
       setUpdateState({ status: 'downloaded', percent: 100, version: release.version, path, downloaded: true });
       return { success: true, state: clone(updateState) };
     } catch (error) {

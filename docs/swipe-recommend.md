@@ -104,19 +104,19 @@ npm run test:swipe
 ## 6. 当前自建通道（本机已落地）
 
 - fork：`https://github.com/cunzhang144/hongguo-drama`（分支 `swipe`）
-- Release：`v8.7.0`（基于上游 8.6，安装包 + `latest.yml` + SHA256）
+- Release：`v8.8.0`（基于上游 8.6，安装包 + `latest.yml` + SHA256）
 - 客户端更新源：`src/native/repo-info.js` 统一提供 owner/repo，默认 `cunzhang144/hongguo-drama`；
   `app-update.yml`、electron-updater feed、检查更新 API/发布页、公告地址都从这里取。
   可用 `HONGGUO_REPO_OWNER` / `HONGGUO_REPO_NAME` 覆盖，便于再次迁移。
-- 已安装版本：`8.7.0`（build 8.7.1），`D:\Apps\hongguo-downloader`；更新检查已验证返回本 fork 的 Release URL。
+- 已安装版本：`8.8.0`（build 8.8.1），`D:\Apps\hongguo-downloader`；更新检查已验证返回本 fork 的 Release URL。
 
 ### 发新版本
 
-1. 改 `package.json`、`package-lock.json` 与各 `artifactName` 到下一个 `X.Y.0`（如 `8.7.0`），`buildVersion` 同步。
+1. 改 `package.json`、`package-lock.json` 与各 `artifactName` 到下一个 `X.Y.0`（如 `8.8.0`），`buildVersion` 同步。
 2. `npm run check:swipe && npm run test:swipe`。
-3. 打 tag（如 `v8.7.0`）推送：`swipe-release` 工作流取 ffmpeg、构建 NSIS 并上传 Actions Artifacts（构建校验）。
+3. 打 tag（如 `v8.8.0`）推送：`swipe-release` 工作流取 ffmpeg、构建 NSIS 并上传 Actions Artifacts（构建校验）。
 4. 正式发布：本地 `npm run build:swipe`（使用官方 media 工具与 `build/sdk-playback/win32-x64/hongguo-sdk-playback.exe`，功能完整），
-   然后 `gh release upload v8.7.0 -R <owner>/<repo> dist/* --clobber` 替换 Release 资产。
+   然后 `gh release upload v8.8.0 -R <owner>/<repo> dist/* --clobber` 替换 Release 资产。
    CI 主机缺少 librempeg，因此不让 CI 直接覆盖可用安装包。
 
 ## 7. 高倍速缓存策略
@@ -127,23 +127,30 @@ npm run test:swipe
 - 播放页同样在 ≥2× 时把预取窗口从 2 集扩到 3 集。
 - 预取按距离排序，切剧/离开页面立即取消并释放，避免无效流量。
 
-## 8. 上游同步
+## 8. 自动更新与下一季
+
+- 桌面：`swipe-release` 在 `v*` tag 上构建并直接发布 `.exe`、`.blockmap`、`latest.yml`，electron-updater 无需手工上传。
+- 安卓：应用内查询 fork 的 `android-v*` Release（GitHub API，失败时走 gh-proxy），下载 APK 到缓存后交给系统安装器；默认开启，可在设置关闭。
+- 安卓更新包通过自定义 `UpdateProvider` 暴露 content URI，不依赖 AndroidX；manifest 已加 `REQUEST_INSTALL_PACKAGES`，standalone 包会把 authority 改成当前包名。
+- 下一季：播放页分集列表末尾新增「下一季」区，自动按剧名/季数关联；到达本季最后一集时自动查询，也可手动查找。
+
+## 9. 上游同步
 
 - 2026-12-03 已合并上游 `v8.5`（Electron 44.11.5、SDK 播放助手、四来源、Fake-IP DoH 等）；本 fork 版本号 `8.5.0` / build `8.5.1`。
 - 8.5 的 `app-source` 不再导出 `initMetadataDevice`，滑动推荐改为直接复用 8.5 的 App 播放/分集链路；`check-swipe-patch.cjs` 锚点已同步。
 - 本机打包需先生成 `build/sdk-playback/win32-x64/hongguo-sdk-playback.exe`；该文件被 `.gitignore` 忽略，不随仓库分发。
 
-## 9. 安卓手机版（独立包）
+## 10. 安卓手机版（独立包）
 
 - 构建：`.github/workflows/android-swipe.yml`（workflow_dispatch 或 `android-v*` tag），使用 JDK21 + 预装 Android SDK 36 + build-tools 36.0.0。
 - 包名：`io.github.hongguo.personal2`（`build.py --standalone`，与官方/旧个人版共存）。
-- 当前版本：`1.4.1` / versionCode `10401`；Release：`android-v1.4.1`。
+- 当前版本：`1.5.1` / versionCode `10501`；Release：`android-v1.5.1`。
 - 签名：`android/.private/install.p12` + `password`（已同步为仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD`）。
   **必须保管好这份密钥**：丢失后无法覆盖升级，只能卸载重装（会丢应用私有数据）。
 - 滑动推荐接入：`android/mobile/bridge.js` 增加 `recommendFeed`（复用桌面同款 landpage 流），
   App 导航精简为「发现 / 推荐 / 剧库 / 记录」，其余入口收进设置；CSS 增加 `touch-action` 与安全区适配。
 - 升级规则：同包名 + 同签名 + versionCode 递增 → 覆盖安装保留设置、历史与滑动功能。
-  发新版时改 `android/package.json` 的 `standaloneVersion`（如 `1.4.1`），打 `android-v1.4.1` tag。
+  发新版时改 `android/package.json` 的 `standaloneVersion`（如 `1.5.1`），打 `android-v1.5.1` tag。
 - 1.3.0 交互：推荐页倍速（0.75×–4×，长按 0.3s 临时 4×、松手恢复）；
   安卓全屏使用 WebView 内沉浸层（隐藏 App 外壳），按视频宽高比请求横/竖屏，返回键先退出全屏；
   全屏下方 1/3 横向拖动调进度，无任何常驻按钮；类型只保留「综合 / 真人剧 / 漫剧」（AI 剧并入漫剧）。

@@ -139,7 +139,7 @@ export default function SequelFinder({ seriesId, active = true, timeoutMs = 2500
         {t(partial ? '暂未找到可确认的下一季，可稍后重试。' : '暂未找到下一季，可稍后重试。')}
       </p>}
       {!open && !loading && !results.length && <p className="sequel-inline-status">
-        {t("这是本季最后一集，到达片尾时会自动查找；也可以现在手动查找。")}
+        {t(autoFind ? "这是本季最后一集，到达片尾时会自动查找；也可以现在手动查找。" : "本季最后一集下方会自动关联下一季；也可以现在手动查找。")}
       </p>}
     </section>;
   }
