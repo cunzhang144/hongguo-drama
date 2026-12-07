@@ -664,7 +664,9 @@ public class MainActivity extends Activity {
                         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(intent);
                 } catch (Exception error) {
-                    web.evaluateJavascript("window.__nativeUpdateInstallError && window.__nativeUpdateInstallError(" + JSONObject.quote(error.getMessage() || "无法启动安装器") + ")", null);
+                    String message = error.getMessage();
+                    web.evaluateJavascript("window.__nativeUpdateInstallError && window.__nativeUpdateInstallError("
+                        + JSONObject.quote(message == null ? "无法启动安装器" : message) + ")", null);
                 }
             });
         }
@@ -675,7 +677,7 @@ public class MainActivity extends Activity {
                 try {
                     URL target = new URL(String.valueOf(url));
                     if (!"https".equals(target.getProtocol())) throw new IOException("仅支持 HTTPS 地址");
-                    startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(target.href)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+                    startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(target.toString())).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
                 } catch (Exception ignored) { /* 无效链接不处理 */ }
             });
         }
