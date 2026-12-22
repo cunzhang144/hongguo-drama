@@ -98,6 +98,7 @@
 .sequel-inline-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .sequel-inline-head h3 { margin: 0; font-size: 14px; }
 .sequel-inline-head p { margin: 4px 0 0; font-size: 11px; line-height: 1.5; color: var(--text-secondary); }
+.sequel-inline-actions { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; justify-content: flex-end; }
 .sequel-inline-status { margin: 8px 0 0; font-size: 12px; color: var(--text-secondary); }
 .sequel-inline-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 8px; margin-top: 10px; max-height: 220px; overflow-y: auto; }
 .sequel-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-inset); color: var(--text-primary); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
@@ -412,6 +413,115 @@
 
 .player-transition-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; pointer-events: none; z-index: 2; }
 .player-placeholder.player-placeholder-over-frame { background: rgba(0, 0, 0, .25); }
+.player-placeholder.player-placeholder-loading,
+.player-placeholder.player-placeholder-over-frame.player-placeholder-loading {
+  background: transparent;
+  pointer-events: none;
+}
+
+.player-loading-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: min(320px, calc(100% - 32px));
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  /* Keep no backdrop-filter over <video> to preserve DirectComposition hardware overlays / Auto HDR. */
+  background: linear-gradient(180deg, rgba(22, 24, 28, 0.72), rgba(14, 15, 19, 0.64));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: rgba(242, 244, 248, 0.92);
+  pointer-events: auto;
+  animation: player-loading-fade-in 0.14s ease-out both;
+}
+
+.player-loading-floating {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+}
+
+.player-loading-card {
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 14px;
+  border-radius: 14px;
+}
+
+.player-loading-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.player-loading-indicator > svg,
+.player-loading-head > svg {
+  flex-shrink: 0;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.player-loading-indicator p {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: rgba(245, 246, 248, 0.94);
+}
+
+.player-loading-indicator .player-wait-bar {
+  width: min(200px, 100%);
+  height: 3px;
+}
+
+.player-loading-indicator .player-placeholder-sub {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(214, 218, 226, 0.76);
+}
+
+.player-loading-cancel {
+  margin-left: 2px;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(240, 242, 246, 0.88);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.player-loading-cancel:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.42);
+  color: #fff;
+}
+
+.player-loading-card .player-placeholder-actions {
+  margin-top: 2px;
+  gap: 6px;
+}
+
+.player-loading-card .player-placeholder-actions .btn {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 12px;
+}
+
+@keyframes player-loading-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-loading-indicator { animation: none; }
+}
 
 .player-placeholder {
   width: 100%;
@@ -658,7 +768,7 @@
 .layout-portrait .player-stage:not(:fullscreen) .player-controls-row { flex-wrap: wrap; gap: 3px; }
 .layout-portrait .player-stage:not(:fullscreen) .player-controls-volume input { width: 42px; }
 .layout-portrait .player-stage:not(:fullscreen) .player-controls-time { flex: 1; }
-.layout-portrait .player-stage:not(:fullscreen) .player-controls-menu { position: fixed; bottom: 24px; right: 16px; z-index: 20; }
+.layout-portrait .player-stage:not(:fullscreen) .player-controls-menu { position: fixed; bottom: 24px; right: 12px; width: min(304px, calc(100vw - 24px)); max-width: calc(100vw - 24px); z-index: 35; }
 @media (max-width: 480px) {
   .layout-portrait .player-viewing-layout { grid-template-columns: minmax(0, 1fr) 102px; gap: 8px; }
 }
@@ -697,8 +807,61 @@
 .layout-portrait .player-now-sub, .layout-portrait .player-now-status { display: none; }
 .player-stage.player-window-fill { position: fixed; inset: 48px 0 0; width: 100%; height: calc(100% - 48px); max-height: none; aspect-ratio: auto; margin: 0; z-index: 15; border-radius: 0; }
 
-/* Width mode follows the available width; only the stage clips the picture. */
+/* 关灯模式：暗幕不拦截滚动与选集交互，顶栏开灯按钮与视频舞台浮于暗幕之上 */
+.player-lights-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.player-lights-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.88);
+  pointer-events: none;
+  animation: proxy-mask-in 0.18s ease-out;
+}
+
+.player-stage.player-lights-stage {
+  z-index: 45;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 18px 60px rgba(0, 0, 0, 0.72);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-lights-scrim { animation: none; }
+}
+
+/* Picture fill modes: fit / cover / stretch / ambient / width. */
 .player-stage[data-picture-mode] .player-video { object-fit: contain; }
+.player-stage[data-picture-mode="cover"] .player-video,
+.player-stage[data-picture-mode="cover"] .player-transition-frame {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.player-stage[data-picture-mode="stretch"] .player-video,
+.player-stage[data-picture-mode="stretch"] .player-transition-frame {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+.player-stage[data-picture-mode="ambient"] .player-video {
+  position: relative;
+  z-index: 1;
+  object-fit: contain;
+}
+.player-ambient-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(28px) brightness(0.62) saturate(1.25);
+  transform: scale(1.12);
+  pointer-events: none;
+  z-index: 0;
+}
 .player-stage[data-picture-mode="width"] .player-video,
 .player-stage[data-picture-mode="width"] .player-transition-frame {
   position: absolute;
@@ -729,6 +892,74 @@
   pointer-events: none;
 }
 
+.player-hold-speed-badge {
+  position: absolute;
+  top: max(clamp(16px, 8%, 44px), env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  /* Avoid backdrop-filter over <video>: Chromium demotes DirectComposition overlays (DC_LAYER_FAILED_BACKDROP_FILTERS), disabling driver Auto HDR / RTX Video HDR. */
+  background: linear-gradient(180deg, rgba(22, 22, 26, 0.34), rgba(14, 14, 18, 0.26));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+  user-select: none;
+  animation: player-hold-speed-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.player-hold-speed-chevrons {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.9;
+}
+
+.player-hold-speed-chevron {
+  animation: player-hold-speed-pulse 1.1s ease-in-out infinite;
+}
+
+.player-hold-speed-chevron-2 {
+  animation-delay: 0.22s;
+}
+
+@keyframes player-hold-speed-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes player-hold-speed-pulse {
+  0%, 100% {
+    opacity: 0.42;
+  }
+  45% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-hold-speed-badge,
+  .player-hold-speed-chevron {
+    animation: none;
+  }
+}
+
 /* Keep playback close to the picture; download actions follow episode selection. */
 .player-header { margin-bottom: 16px; gap: 8px; }
 .player-header-right { justify-content: flex-start; gap: 8px; }
@@ -756,6 +987,41 @@
 .player-management h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .player-management-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .player-management-actions > .input-field { flex: 0 1 auto; width: auto; max-width: 100%; }
+.player-danmaku-toggle { display: inline-flex; align-items: center; gap: 7px; }
+.player-danmaku-toggle.is-on { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text); }
+.player-toggle-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-tertiary); opacity: .55; transition: background .15s ease, opacity .15s ease; }
+.player-danmaku-toggle.is-on .player-toggle-dot { background: var(--accent); opacity: 1; }
+.player-danmaku-progress { margin-top: 12px; padding: 11px 14px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-card); box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+.player-danmaku-progress.is-error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+.player-danmaku-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.player-danmaku-progress-summary { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.player-danmaku-status-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; flex-shrink: 0; background: var(--bg-inset); color: var(--text-secondary); }
+.player-danmaku-status-pill.is-running { background: var(--accent-soft); color: var(--accent-text); }
+.player-danmaku-status-pill.is-paused { background: var(--bg-inset); color: var(--warning); }
+.player-danmaku-status-pill.is-done { background: var(--success-bg); color: var(--success); }
+.player-danmaku-status-pill.is-error { background: var(--danger-bg); color: var(--danger); }
+.player-danmaku-progress-text { color: var(--text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-danmaku-progress-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.player-danmaku-ctrl-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; font-size: 11px; line-height: 1.4; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-secondary); }
+.player-danmaku-ctrl-btn:hover { background: var(--bg-inset); color: var(--text-primary); border-color: var(--border-strong); }
+.player-danmaku-ctrl-btn.is-resume { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); font-weight: 600; }
+.player-danmaku-progress-close { border: 0; background: transparent; color: var(--text-tertiary); cursor: pointer; padding: 3px; border-radius: 6px; display: inline-flex; align-items: center; }
+.player-danmaku-progress-close:hover { color: var(--text-primary); background: var(--bg-inset); }
+.player-danmaku-bar-row { display: flex; align-items: center; gap: 10px; }
+.player-danmaku-progress-track { flex: 1; height: 5px; border-radius: 999px; background: var(--bg-inset); overflow: hidden; }
+.player-danmaku-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width .2s ease, background .2s ease; }
+.player-danmaku-progress.is-paused .player-danmaku-progress-fill { background: var(--border-strong); }
+.player-danmaku-progress.is-cancelled .player-danmaku-progress-fill { background: var(--border-strong); }
+.player-danmaku-progress.is-done .player-danmaku-progress-fill { background: var(--success-fill); opacity: .78; }
+.player-danmaku-progress-fill.is-indeterminate { animation: dm-bar-pulse 1.2s ease-in-out infinite; }
+.player-danmaku-pct { font-size: 12px; color: var(--text-secondary); min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+@keyframes dm-bar-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.player-danmaku-folder-link { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 8px; margin: 0 -2px; border: 1px solid transparent; border-radius: 7px; background: var(--bg-canvas); color: var(--text-secondary); font-size: 12px; text-align: left; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
+.player-danmaku-folder-link:hover { background: var(--bg-inset); border-color: var(--border); color: var(--text-primary); }
+.player-danmaku-folder-link svg { flex-shrink: 0; color: var(--text-tertiary); }
+.player-danmaku-folder-link:hover svg { color: var(--accent); }
+.player-danmaku-folder-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-danmaku-folder-open { flex-shrink: 0; color: var(--accent-text); font-weight: 500; }
 .layout-portrait .player-management-actions { gap: 6px; }
 .player-management { scroll-margin-block: 24px; }
 
@@ -771,3 +1037,12 @@
 .player-header .player-header-right .btn { width: 100%; min-width: 0; min-height: 36px; padding: 6px 8px; font-size: 12px; gap: 7px; justify-content: center; white-space: normal; }
 .player-header-right .btn svg { width: 15px; height: 15px; flex-shrink: 0; }
 .player-header-right .series-count { font-size: inherit; min-width: 0; padding: 0 .35em; }
+/* Avoid backdrop-filter over <video> so DirectComposition hardware overlays / Auto HDR stay active. */
+.player-next-season-banner { position: absolute; left: 16px; right: 16px; bottom: 72px; z-index: 6; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border: 1px solid rgba(255, 255, 255, .18); border-radius: 12px; background: rgba(20, 22, 26, .95); color: #fff; box-shadow: 0 8px 24px rgba(0, 0, 0, .34); font-size: 13px; }
+.player-next-season-actions { display: flex; gap: 8px; }
+.player-toast-action { margin-left: 10px; padding: 2px 8px; border: 1px solid rgba(255, 255, 255, .35); border-radius: 6px; background: rgba(255, 255, 255, .16); color: inherit; font-size: 12px; cursor: pointer; }
+
+.episode-group-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-right:auto; font-size:13px; }
+.episode-group-tools label { display:inline-flex; align-items:center; gap:6px; }
+.episode-group-tools input.input-field { width:70px; padding-inline:8px; }
+.episode-group-tools select.input-field { width:auto; max-width:230px; }

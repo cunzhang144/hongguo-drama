@@ -46,6 +46,15 @@ function newReleaseFromRow(row) {
   addLabel(row.tag_info?.text);
   for (const item of Array.isArray(row.sub_title_list) ? row.sub_title_list : []) addLabel(item?.content);
   const releasedToday = labels.includes('今日上新');
+  let rating = null;
+  for (const key of ['rating', 'score', 'series_score', 'book_score']) {
+    const raw = row[key];
+    if (raw == null || raw === '') continue;
+    const m = String(raw).trim().match(/^(\d+(?:\.\d+)?)\s*分?$/);
+    const n = m ? Number(m[1]) : NaN;
+    if (Number.isFinite(n) && n > 0 && n <= 10) { rating = Math.round(n * 10) / 10; break; }
+  }
+  const heatText = labels.find(label => /[\d.,]+\s*[万亿]?\s*(?:热度|在看|播放|人看)/.test(label)) || '';
   return {
     series_id: id,
     series_title: title,
@@ -53,6 +62,8 @@ function newReleaseFromRow(row) {
     episode_count: parseSearchInteger(row.episode_cnt) || 0,
     description: cleanTitle(row.video_desc || row.series_intro),
     tags: labels.filter(label => label !== '新剧' && label !== '今日上新').slice(0, 4),
+    ...(rating !== null ? { rating } : {}),
+    ...(heatText ? { heat: heatText } : {}),
     new_release: true,
     ...(releasedToday ? { released_today: true } : {}),
     source: 'hongguo',
@@ -117,8 +128,12 @@ function pageBody({ reqScene, genre }, offset, sessionId) {
 async function fetchGenre(config, { pages, deadline, request }) {
   const rows = [];
   let offset = 0, sessionId = '';
+  let partial = false;
   for (let page = 1; page <= pages; page++) {
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline) {
+      partial = rows.length > 0;
+      break;
+    }
     const signed = signedMetadataRequest(CATEGORY_API, {}, pageBody(config, offset, sessionId));
     const payload = await request(signed, deadline);
     if (!payload || typeof payload !== 'object') throw appError('App 上新返回空响应', 'APP_EMPTY');
@@ -129,13 +144,16 @@ async function fetchGenre(config, { pages, deadline, request }) {
     if (data.has_more !== true) break;
     const next = parseSearchInteger(data.next_offset);
     // 游标必须前进，否则上游异常时会在同一页空转。
-    if (next === null || next <= offset) break;
+    if (next === null || next <= offset) {
+      partial = true;
+      break;
+    }
     offset = next;
     sessionId = String(data.session_id || '');
   }
   // 一页都没读到就撞上截止时间，不能当成“确实没有上新”缓存下来。
   if (!rows.length && Date.now() >= deadline) throw appError('App 上新请求超时', 'APP_TIMEOUT');
-  return rows;
+  return { rows, partial };
 }
 
 function cachedItems(pages) {
@@ -157,13 +175,17 @@ async function listNewReleases(options = {}) {
   const task = (async () => {
     const settled = await Promise.allSettled(GENRES.map(config => fetchGenre(config, { pages: count, deadline: budget, request })));
     const rows = [], failures = [];
+    let partial = false;
     for (const entry of settled) {
-      if (entry.status === 'fulfilled') rows.push(...entry.value);
+      if (entry.status === 'fulfilled') {
+        rows.push(...entry.value.rows);
+        partial ||= entry.value.partial === true;
+      }
       else failures.push(entry.reason);
     }
     const items = collectRows(rows);
     if (!items.length && failures.length) throw failures[0];
-    const result = { items, cached: false, partial: failures.length > 0 };
+    const result = { items, cached: false, partial: partial || failures.length > 0 };
     // 只缓存完整结果；部分失败或空列表下次搜索重新请求，避免把上游一次空响应锁住一分钟。
     if (result.partial === false && items.length) cache = { expires: Date.now() + CACHE_TTL_MS, pages: count, items };
     return result;

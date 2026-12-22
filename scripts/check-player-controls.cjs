@@ -8,6 +8,21 @@ const videoEnhancementStub = {
   __esModule: true, default: () => null, VideoEnhancementControls: () => null,
   useVideoEnhancement: () => ({ mode: 'original', strength: 50, update() {}, status: {}, setStatus() {} }),
 };
+const qualityOptions = require('../src/native/quality-options.json');
+const normalizeQuality = value => qualityOptions.includes(value) ? value : 'auto';
+const qualityModel = {
+  ONLINE_QUALITY_OPTIONS: qualityOptions,
+  DOWNLOAD_QUALITY_OPTIONS: qualityOptions.filter(value => value !== 'compat'),
+  normalizeOnlineQuality: normalizeQuality,
+  normalizeSavedDownloadQuality: normalizeQuality,
+  sourceQuality: value => normalizeQuality(value) === 'compat' ? 'auto' : normalizeQuality(value),
+  onlineQualityLabel: (value, { mobile = false, compact = false, supported = true } = {}) => {
+    if (value === 'auto') return compact ? '自动' : supported ? '自动（1080P优先）' : '由片源决定';
+    if (value === 'compat') return compact ? mobile ? '兼容' : '老电脑' : mobile ? '兼容片源（H.264优先）' : '老电脑（H.264优先）';
+    return value.toUpperCase();
+  },
+  downloadQualityLabel: value => value === 'auto' ? '自动（兼容优先）' : value.toUpperCase(),
+};
 const shortcutModule = { exports: {} };
 vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/shortcuts.js'), 'utf8'), { loader: 'js', format: 'cjs' }).code, { module: shortcutModule, exports: shortcutModule.exports });
 const displayModule = { exports: {} };
@@ -56,13 +71,62 @@ const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/compon
     else if (document.fullscreenElement === stage) await document.exitFullscreen();
     else await stage.requestFullscreen();
   };
-  const context = { module: { exports: {} }, document, Date: TestDate, window: { addEventListener: (name, fn) => windowListeners.set(name, fn), removeEventListener: name => windowListeners.delete(name) }, setTimeout: (fn, delay) => { timers.set(++nextTimer, { fn, at: now + delay }); return nextTimer; }, clearTimeout: id => timers.delete(id), setInterval: (fn, delay) => { timers.set(++nextTimer, { fn, at: now + delay }); return nextTimer; }, clearInterval: id => timers.delete(id), require: name => name === '../i18n' ? i18nStub : name === 'react' ? react : name === '../shortcuts' ? shortcutModule.exports : name === '../playerDisplay.mjs' ? displayModule.exports : name === './VideoEnhancement' ? videoEnhancementStub : {} };
+  const context = { module: { exports: {} }, document, Date: TestDate, window: { addEventListener: (name, fn) => windowListeners.set(name, fn), removeEventListener: name => windowListeners.delete(name) }, setTimeout: (fn, delay) => { timers.set(++nextTimer, { fn, at: now + delay }); return nextTimer; }, clearTimeout: id => timers.delete(id), setInterval: (fn, delay) => { timers.set(++nextTimer, { fn, at: now + delay }); return nextTimer; }, clearInterval: id => timers.delete(id), require: name => name === '../i18n' ? i18nStub : name === 'react' ? react : name === '../shortcuts' ? shortcutModule.exports : name === '../playerDisplay.mjs' ? displayModule.exports : name === './qualityModel.mjs' ? qualityModel : name === './playerHelpers.mjs' ? {
+    SERIES_SKIP_SECONDS_MAX: 600,
+    normalizeSeriesSkipSettings: value => {
+      const normalize = item => {
+        const seconds = Math.round(Number(item));
+        return Number.isFinite(seconds) ? Math.max(0, Math.min(600, seconds)) : 0;
+      };
+      return { intro: normalize(value?.intro), outro: normalize(value?.outro) };
+    },
+  } : name === './VideoEnhancement' ? videoEnhancementStub : {} };
   context.exports = context.module.exports; vm.runInNewContext(source, context);
   const nodes = () => { const out = []; const visit = node => { if (!node || typeof node !== 'object') return; out.push(node); node.children?.forEach(visit); }; visit(tree); return out; };
   const find = label => nodes().find(node => node.props['aria-label'] === label);
   const contains = (node, target) => node === target || !!node?.children?.some(child => contains(child, target));
   const render = () => { do { needsRender = false; cursor = 0; tree = context.module.exports.default(props); for (const node of nodes()) if (node.props.ref) node.props.ref.current = { contains: target => contains(node, target), focus() {}, querySelector: () => keyboardFocus ? {} : null }; effects.splice(0).forEach(fn => fn()); } while (needsRender); };
   render(); render();
+  let skipPatch = null;
+  props.seriesSkip = { intro: 10, outro: 20 };
+  props.onSeriesSkipChange = value => { skipPatch = value; };
+  find('更多播放选项').props.onClick(); render();
+  const introInput = find('跳过片头秒数');
+  assert.equal(introInput.props.max, 600);
+  assert.equal(introInput.props.value, '10');
+  introInput.props.onChange({ target: { value: '15' } });
+  assert.equal(skipPatch, null, 'typing must not immediately change the live skip threshold');
+  render();
+  find('跳过片头秒数').props.onBlur();
+  assert.equal(skipPatch.intro, 15);
+  assert.equal(skipPatch.outro, 20);
+  skipPatch = null;
+  find('跳过片头秒数').props.onChange({ target: { value: '' } });
+  render();
+  assert.equal(find('跳过片头秒数').props.value, '', 'clearing the draft must remain editable');
+  find('跳过片头秒数').props.onBlur();
+  assert.equal(skipPatch.intro, 0);
+  render();
+  assert.equal(find('跳过片头秒数').props.value, '0', 'cleared draft must return to the normalized value');
+  skipPatch = null;
+  find('跳过片头秒数').props.onChange({ target: { value: '-5' } });
+  render();
+  find('跳过片头秒数').props.onBlur();
+  render();
+  assert.equal(skipPatch.intro, 0);
+  assert.equal(find('跳过片头秒数').props.value, '0');
+  props.seriesSkip = { intro: 600, outro: 20 };
+  render();
+  skipPatch = null;
+  find('跳过片头秒数').props.onChange({ target: { value: '999' } });
+  render();
+  find('跳过片头秒数').props.onBlur();
+  render();
+  assert.equal(skipPatch, null, 'same normalized value must not submit another update');
+  assert.equal(find('跳过片头秒数').props.value, '600');
+  find('更多播放选项').props.onClick(); render();
+  delete props.seriesSkip;
+  delete props.onSeriesSkipChange;
   props.shortcuts = { ...shortcutModule.exports.DEFAULT_SHORTCUTS, play: 'shift+j', fullscreen: 'g' }; render();
   assert.equal(find('播放').props.title, '播放/暂停（Shift + J）');
   assert.equal(find('全屏').props.title, '全屏（G）');
@@ -107,16 +171,43 @@ const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/compon
   find('播放进度').props.onChange({ target: { value: '37.5' } }); assert.equal(media.currentTime, 37.5);
   find('静音').props.onClick(); listeners.get('volumechange')?.(); render(); assert.equal(media.muted, true); assert.ok(find('取消静音'));
   find('音量').props.onChange({ target: { value: '0.4' } }); assert.equal(media.volume, 0.4); assert.equal(media.muted, false);
-  assert.equal(find('播放速度'), undefined, 'speed belongs in the lower-right menu');
-  assert.ok(find('增加播放速度'), 'speed number must be an independent button');
-  find('增加播放速度').props.onClick(); render(); assert.equal(selectedRate, 1.25); assert.equal(find('播放速度'), undefined);
-  props.rate = 3.75; render(); find('增加播放速度').props.onClick(); assert.equal(selectedRate, 4);
-  props.rate = 4; render(); find('增加播放速度').props.onClick(); assert.equal(selectedRate, 1);
-  find('更多播放选项').props.onClick(); render(); assert.ok(find('播放速度'));
+  assert.equal(find('播放速度'), undefined, 'speed select belongs in the lower-right options menu');
+  assert.ok(find('倍速选择'), 'speed button must open a dedicated popover menu');
+  assert.equal(find('倍速面板'), undefined, 'speed popover starts closed');
+  find('倍速选择').props.onClick(); render();
+  assert.ok(find('倍速面板'), 'clicking speed button opens speed popover');
+  assert.equal(find('选择 1 倍速').props['aria-pressed'], true);
+  advance(); render(); assert.ok(!tree.props.className.includes('controls-hidden'), 'open speed popover keeps controls visible');
+  find('选择 2 倍速').props.onClick(); render();
+  assert.equal(selectedRate, 2);
+  assert.equal(find('倍速面板'), undefined, 'selecting a preset closes speed popover');
+  props.rate = 2; render();
+  find('倍速选择').props.onClick(); render();
+  assert.equal(find('选择 2 倍速').props['aria-pressed'], true);
+  find('加快 0.25 倍').props.onClick(); render();
+  assert.equal(selectedRate, 2.25);
+  props.rate = 4; render();
+  assert.equal(find('加快 0.25 倍').props.disabled, true, 'fine stepper stops at 4x upper bound');
+  find('减慢 0.25 倍').props.onClick(); render();
+  assert.equal(selectedRate, 3.75);
+  props.rate = 0.25; render();
+  assert.equal(find('减慢 0.25 倍').props.disabled, true, 'fine stepper stops at 0.25x lower bound');
+  documentListeners.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); render();
+  assert.equal(find('倍速面板'), undefined, 'Escape closes speed popover');
+  find('倍速选择').props.onClick(); render();
+  assert.ok(find('倍速面板'));
+  documentListeners.get('pointerdown')({ target: {} }); render();
+  assert.equal(find('倍速面板'), undefined, 'clicking outside closes speed popover');
+  find('倍速选择').props.onClick(); render();
+  props.rate = 1; render();
+  find('更多播放选项').props.onClick(); render();
+  assert.equal(find('倍速面板'), undefined, 'opening options menu closes speed popover');
+  assert.ok(find('播放速度'));
   assert.deepEqual(find('播放速度').children.map(node => node.props.value), Array.from({ length: 16 }, (_, i) => (i + 1) / 4));
   find('播放速度').props.onChange({ target: { value: '4' } }); assert.equal(selectedRate, 4);
   documentListeners.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); render(); assert.equal(find('播放速度'), undefined);
   find('更多播放选项').props.onClick(); render(); documentListeners.get('pointerdown')({ target: {} }); render(); assert.equal(find('播放速度'), undefined);
+  find('更多播放选项').props.onClick(); render(); assert.ok(find('播放选项').props.className.includes('player-controls-popover'), 'options dialog shares .player-controls-popover class'); find('关闭').props.onClick(); render(); assert.equal(find('播放选项'), undefined, 'options dialog close button closes menu');
   await find('全屏').props.onClick(); render(); assert.equal(fullscreenCalls, 1); assert.ok(find('退出全屏'));
   props.seriesTitle = '测试剧'; props.currentIndex = 1;
   props.episodes = [{ vid_index: 1 }, { vid_index: 2 }, { vid_index: 3, locked: true }];
@@ -405,6 +496,22 @@ const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/compon
     movePointer(); windowListeners.get('blur')(); render();
     assert.ok(hidden(), `${mode}: leaving the app hides immediately without waiting for the idle timer`);
   }
+  props.continuing = true;
+  props.currentIndex = 2;
+  props.source = 'auto-next';
+  render();
+  assert.ok(hidden(), 'automatic next keeps hidden controls hidden during the transition');
+  props.continuing = false;
+  render();
+  assert.ok(hidden(), 'automatic next does not reveal controls when playback starts');
+  media.pause();
+  render();
+  assert.ok(!hidden(), 'a user pause reveals player controls');
+  await media.play();
+  render();
+  advance();
+  render();
+  assert.ok(hidden(), 'resuming playback hides player controls after the idle delay');
   props.available = false; render(); render(); assert.ok(!hidden(), 'unavailable media keeps controls visible');
   media.pause(); render();
 
@@ -502,5 +609,63 @@ const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/compon
     assert.equal(controls(blocked).props.continuing, false, 'autoplay rejection must leave the play control accessible');
     blocked.unmount();
   }
+  const pauseSignals = [], transitionSignals = [];
+  const ended = mount({ local: true, episodeCount: 2,
+    props: {
+      onPlaybackPausedChange: (...args) => pauseSignals.push(args),
+      onPlaybackTransitionChange: value => transitionSignals.push(value),
+    } });
+  try {
+    await ended.flush(); ended.metadata();
+    await ended.media.play(); await ended.flush();
+    ended.find(node => node.type === 'video').props.onEnded(); await ended.flush();
+    assert.equal(ended.find(node => node.type === 'video').props.src, 'file:///mock-2.mp4', 'completion must always advance to the next episode');
+    assert.equal(transitionSignals.at(-1), true, 'automatic next marks the transition before playback resumes');
+    ended.find(node => node.type === 'video').props.onPause(); await ended.flush();
+    assert.ok(pauseSignals.some(args => args[0] === true && args[1]?.automatic === true),
+      'automatic completion pause is marked so immersive chrome can stay hidden');
+    ended.metadata(); await ended.flush(); await ended.media.play(); await ended.flush();
+    assert.equal(transitionSignals.at(-1), false, 'the transition ends only after the next episode actually plays');
+    ended.find(node => node.type === 'video').props.onPause(); await ended.flush();
+    assert.equal(pauseSignals.at(-1)?.[1]?.automatic, false, 'a user pause after automatic next is not classified as automatic');
+  } finally { ended.unmount(); }
+  const pausedEnd = mount({ local: true, episodeCount: 2 });
+  try {
+    await pausedEnd.flush(); pausedEnd.metadata(); await pausedEnd.media.play(); await pausedEnd.flush();
+    pausedEnd.media.ended = true;
+    pausedEnd.find(node => node.type === 'video').props.onPause({ currentTarget: pausedEnd.media });
+    await pausedEnd.flush();
+    assert.equal(pausedEnd.find(node => node.type === 'video').props.src, 'file:///mock-2.mp4',
+      'a native pause carrying ended must recover when the ended event is missing');
+  } finally { pausedEnd.unmount(); }
+  const controlsCss = fs.readFileSync(path.join(__dirname, '../src/components/PlayerControls.css'), 'utf8');
+  const danmakuCss = fs.readFileSync(path.join(__dirname, '../src/components/CommentDanmaku.css'), 'utf8');
+  const controlsSource = fs.readFileSync(path.join(__dirname, '../src/components/PlayerControls.jsx'), 'utf8');
+  const danmakuSource = fs.readFileSync(path.join(__dirname, '../src/components/CommentDanmaku.jsx'), 'utf8');
+  assert.match(controlsCss, /\.player-quality-anchor\s*\{\s*display:\s*inline-flex;\s*\}/,
+    'ordinary playback quality anchor must not establish a narrow containing block');
+  assert.match(controlsCss, /\.player-controls-immersive \.player-quality-anchor\s*\{\s*position:\s*relative;\s*\}/,
+    'immersive playback retains its anchored popover');
+  assert.match(controlsCss, /\.player-controls-options\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*\}/,
+    'options trigger wrapper must not create a narrow containing block for the options popover');
+  const sharedPopoverRule = controlsCss.match(/\.player-controls \.player-controls-popover\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.ok(sharedPopoverRule, 'PlayerControls.css must define shared .player-controls .player-controls-popover framework');
+  assert.match(sharedPopoverRule, /overflow-x:\s*hidden;/, 'shared popover framework must prevent horizontal scrollbars');
+  assert.match(sharedPopoverRule, /color-scheme:\s*dark;/, 'shared dark popover framework must theme native controls for dark surfaces');
+  assert.doesNotMatch(sharedPopoverRule, /backdrop-filter\s*:/, 'shared popover framework must not use backdrop-filter over video');
+  const optionsMenuRule = controlsCss.match(/\.player-controls \.player-controls-menu\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.ok(optionsMenuRule, 'PlayerControls.css must style .player-controls-menu');
+  assert.match(optionsMenuRule, /overflow-x:\s*hidden;/, 'options menu must forbid horizontal scrollbars');
+  assert.doesNotMatch(optionsMenuRule, /backdrop-filter\s*:/, 'options menu must not use backdrop-filter over video');
+  assert.doesNotMatch(danmakuCss, /backdrop-filter\s*:/, 'danmaku settings popover must not use backdrop-filter over video');
+  assert.match(controlsSource, /className="player-controls-popover player-controls-menu"/, 'options menu must share .player-controls-popover framework');
+  assert.match(controlsSource, /className="player-controls-popover player-quality-popover"/, 'quality popover must share .player-controls-popover framework');
+  assert.match(controlsSource, /className="player-controls-popover player-episode-popover"/, 'episode popover must share .player-controls-popover framework');
+  assert.match(controlsSource, /className="player-controls-popover player-rate-popover"/, 'rate popover must share .player-controls-popover framework');
+  assert.match(danmakuSource, /className="player-controls-popover danmaku-settings"/, 'danmaku settings must share .player-controls-popover framework');
+  const ratePopoverRule = controlsCss.match(/\.player-rate-popover\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.ok(ratePopoverRule, 'PlayerControls.css must style .player-rate-popover');
+  assert.doesNotMatch(ratePopoverRule, /backdrop-filter\s*:/, 'speed popover must not use backdrop-filter over video');
+  assert.match(controlsCss, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*\.player-rate-popover\s*\{\s*animation:\s*none;\s*\}/);
   console.log('PASS video controls: controlled custom floating-window toggle, source continuity, callback errors, cross-document listener rebinding; one-second pointer idle and quiet held-key boundaries; previous-to-auto-next continuity with stationary-pointer/video-focus/early-pause events; real movement/click/Tab/focused-control/manual-pause access; persistent-pause recovery; default/custom previous/next keydown/keyup/reset/preparation/source/metadata/playing, local/online shortcut matrix, input/menu boundaries, play/pause, seek, volume, lower-right 4× menu, fullscreen idle/reveal, auto-next pause/preparing/source/metadata/play continuity, local/online parent wiring, failure/end recovery, pause/menu/drag/focus guards, portrait and exit cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });

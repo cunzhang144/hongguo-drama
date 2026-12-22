@@ -3,13 +3,20 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { URL } = require('node:url');
-const { normalizeDownloadQuality } = require('./download-quality');
+const { DOWNLOAD_QUALITY_OPTIONS, normalizeDownloadQuality } = require('./download-quality');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('./web-media-guard');
 const { abortError, throwIfAborted, boundedSignal } = require('./request-signal');
 const playbackSourceOrder = require('./source-order');
 const { normalizeCoverUrl } = require('./cover-url');
 
-const API = "https://api5-normal-sinfonlineb.fqnovel.com";
+const API_HOSTS = Object.freeze([
+  'api5-normal-sinfonlineb.fqnovel.com',
+  'api5-normal-sinfonlinea.fqnovel.com',
+  'api5-normal-sinfonlinec.fqnovel.com',
+  'api5-normal-hl.fqnovel.com',
+  'api5-normal-lf.fqnovel.com',
+]);
+const API = `https://${API_HOSTS[0]}`;
 const UA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
 const VIDEO_REFERER = "https://novelquickapp.com/";
 
@@ -61,7 +68,6 @@ const HEADERS = {
   "Accept-Encoding": "gzip",
   "Accept": "application/json; charset=utf-8,application/x-protobuf",
   "Content-Type": "application/json; charset=utf-8",
-  "Host": "api5-normal-sinfonlineb.fqnovel.com",
 };
 
 const DETAIL_BIZ_PARAM = {
@@ -91,16 +97,19 @@ const MODEL_BIZ_PARAM = {
  * API 调用封装
  */
 async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0, requestSignal) {
-  for (let i = 0; i < retries; i++) {
+  const attempts = Math.max(1, Number(retries) || 1);
+  for (let i = 0; i < attempts; i++) {
     throwIfAborted(requestSignal);
+    const host = API_HOSTS[i % API_HOSTS.length];
+    const baseUrl = `https://${host}`;
     const q = { ...COMMON_QUERY, _rticket: Date.now().toString() };
     const remaining = deadline ? deadline - Date.now() : timeout;
     if (remaining <= 0) throw new Error('请求超时');
     const signal = {}; // 供错误信息回溯（HTTP 状态 / 字节数 / CDN logid）
     try {
-      const res = await axios.post(API + apiPath, body, {
+      const res = await axios.post(baseUrl + apiPath, body, {
         params: q,
-        headers: HEADERS,
+        headers: { ...HEADERS, Host: host },
         timeout: Math.min(timeout, remaining),
         signal: requestSignal,
         // 200 + 空 body 时 axios 会解析成 ''，这里统一按原始字节处理便于判断
@@ -127,7 +136,7 @@ async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0
       }
       const text = buf.toString('utf8');
       try {
-        return JSON.parse(text);
+        return JSON.parse(preserveLargeJsonIntegers(text, ['vid', 'video_id', 'series_id']));
       } catch (e) {
         const err = new Error(`响应不是合法 JSON（HTTP 200，${buf.length} 字节）: ${text.slice(0, 100)}`);
         err.detail = signal;
@@ -136,7 +145,7 @@ async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0
     } catch (err) {
       throwIfAborted(requestSignal);
       if (requestSignal && err.code === 'ERR_CANCELED') throw abortError();
-      if (i === retries - 1) {
+      if (i === attempts - 1) {
         if (err.detail === undefined) err.detail = signal;
         throw err;
       }
@@ -236,6 +245,11 @@ function normalizeVideoUrl(raw) {
     .replace(/&amp;/g, '&')
     .replace(/([?&])Range=[^&]*/gi, '$1')
     .replace(/[?&]$/, '');
+}
+
+function preserveLargeJsonIntegers(raw, fields) {
+  const names = fields.map(field => String(field).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return raw.replace(new RegExp(`("(?:${names})"\\s*:\\s*)(-?\\d{16,})(?=\\s*[,}\\]])`, 'g'), '$1"$2"');
 }
 
 /** 拉取官网页面 HTML */
@@ -385,13 +399,13 @@ function parseEpisodeListHtml(html, seriesId) {
   }
   if (!Array.isArray(detail.vid_list)) throw new Error('官网页面未找到分集数据（vid_list）');
   const vids = detail.vid_list.map(String);
-  if (vids.some(vid => !/^\d{1,30}$/.test(vid)) || new Set(vids).size !== vids.length) {
+  if (vids.some(vid => !/^(?:\d{1,30}|v\d+_[A-Za-z0-9_-]{8,128})$/.test(vid)) || new Set(vids).size !== vids.length) {
     throw new Error('官网分集数据异常');
   }
   if (!vids.length) throw new Error('官网分集列表为空');
 
   const seriesTitle = typeof detail.series_name === 'string' ? detail.series_name : '未命名短剧';
-  const cover = typeof detail.series_cover === 'string' ? detail.series_cover : '';
+  const cover = normalizeCoverUrl(detail.series_cover);
   const accessible = detail.accessible_episode_cnt;
   const webAccessibleEpisodes = accessible != null && /^\d+$/.test(String(accessible))
     ? Math.min(Number(accessible), vids.length) : null;
@@ -822,15 +836,24 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0, content_type } = 
   if (vl.some(item => item?.series_id && String(item.series_id) !== sid)) {
     throw new Error("备用接口返回了其他剧集的分集");
   }
-  const eps = vl.map((item) => ({
-    vid: String(item.vid),
-    vid_index: item.vid_index || 0,
-    title: item.title || '',
-    series_id: String(item.series_id || sid),
-    series_title: vd.series_title || '',
-    cover: normalizeCoverUrl(vd.series_cover || vd.cover_url || item.cover_url),
-  }));
+  const eps = vl.map((item, index) => {
+    const vid = String(item.vid);
+    if (!/^\d{1,30}$/.test(vid)) throw new Error("备用接口分集编号无效");
+    const vidIndex = Number(item.vid_index);
+    return {
+      vid,
+      vid_index: Number.isSafeInteger(vidIndex) && vidIndex > 0 ? vidIndex : index + 1,
+      title: item.title || '',
+      series_id: String(item.series_id || sid),
+      series_title: vd.series_title || '',
+      cover: normalizeCoverUrl(vd.series_cover || vd.cover_url || item.cover_url),
+    };
+  });
   if (!eps.length) throw new Error('备用接口分集列表为空');
+  if (new Set(eps.map(item => item.vid)).size !== eps.length
+      || new Set(eps.map(item => item.vid_index)).size !== eps.length) {
+    throw new Error('备用接口分集编号重复');
+  }
   eps.sort((a, b) => a.vid_index - b.vid_index);
   return {
     series_id: String(sid),
@@ -865,9 +888,9 @@ function streamScore(v) {
 
 /**
  * 解析单个 video_model JSON
- * 选流优先级：H.264 兼容性 > 短边分辨率（无尺寸时用标签） > 像素 > 码率
+ * 选流优先级：默认短边分辨率（无尺寸时用标签） > H.264 兼容性 > 像素 > 码率；preferH264 时先比较 H.264 兼容性
  */
-function parseModelVideo(vm) {
+function parseModelVideo(vm, { preferH264 = false, preferCodec = '' } = {}) {
   if (typeof vm !== 'string') return [null, null, null];
   let vmj;
   try {
@@ -876,15 +899,17 @@ function parseModelVideo(vm) {
     return [null, null, null];
   }
   const vl = vmj.video_list || [];
+  const preferHevc = !preferH264 && preferCodec === 'hevc';
   const rank = (codec) => {
-    if (['h264', 'avc', 'avc1'].includes(codec)) return 0;
-    if (['h265', 'h265_hvc1', 'hevc', 'hvc1', 'hev1', 'bytevc1'].includes(codec)) return 1;
+    if (['h264', 'avc', 'avc1'].includes(codec)) return preferHevc ? 1 : 0;
+    if (['h265', 'h265_hvc1', 'hevc', 'hvc1', 'hev1', 'bytevc1'].includes(codec)) return preferHevc ? 0 : 1;
     return 2;
   };
   // 比较两条流：返回 >0 表示 a 更适合播放
   const cmp = (a, b) => {
-    if (a.codecRank !== b.codecRank) return b.codecRank - a.codecRank; // rank 越小越好
+    if (preferH264 && a.codecRank !== b.codecRank) return b.codecRank - a.codecRank; // rank 越小越好
     if (a.defNum !== b.defNum) return a.defNum - b.defNum;
+    if (!preferH264 && a.codecRank !== b.codecRank) return b.codecRank - a.codecRank;
     if (a.pixels !== b.pixels) return a.pixels - b.pixels;
     return a.bitrate - b.bitrate;
   };
@@ -928,18 +953,33 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
     if (String(vid).startsWith('xifan:') || String(sid).startsWith('xifan:')) return require('./xifan').fetchPlayUrlSingle(vid, sid, options);
     const skipWeb = (failedWebMedia.get(String(vid)) || 0) > Date.now();
     const allowLowerQuality = options.allowLowerQuality === true && quality !== 'auto';
+    const preferH264 = options.preferH264 === true;
+    const preferCodec = !preferH264 && (options.preferCodec === 'h264' || options.preferCodec === 'hevc') ? options.preferCodec : '';
     const contentType = ['1001', '1004'].includes(String(options.content_type || options.contentType)) ? String(options.content_type || options.contentType) : '1004';
     const sdkBatchVids = Array.isArray(options.sdkBatchVids) ? options.sdkBatchVids : undefined;
     const sdkFresh = options.sdkFresh === true;
-    const sourceOrder = playbackSourceOrder.getSourceOrder();
-    const cacheKey = `play:${sid || ''}:${vid}${quality === 'auto' ? '' : `:${quality}`}${contentType === '1004' ? '' : `:type-${contentType}`}${skipWeb ? ':fallback' : ''}${allowLowerQuality ? ':lower-quality' : ''}:order-${sourceOrder.join('-')}`;
-    const result = await cachedRequest(cacheKey, 30000, signal => fetchPlayUrlFresh(
-      vid, sid, skipWeb, signal, quality, allowLowerQuality, contentType,
-      options.sdkPriority === true, sdkBatchVids, sdkFresh,
-    ), options);
+    const sourceOrder = options.sourceOrder
+      ? (options.strictSourceOrder === true
+          ? (Array.isArray(options.sourceOrder) ? options.sourceOrder.map(String).filter(id => playbackSourceOrder.SOURCE_IDS.includes(id)) : [])
+          : playbackSourceOrder.normalizeSourceOrder(options.sourceOrder))
+      : playbackSourceOrder.getEnabledSourceOrder();
+    const cacheKey = `play:${sid || ''}:${vid}${quality === 'auto' ? '' : `:${quality}`}${contentType === '1004' ? '' : `:type-${contentType}`}${skipWeb ? ':fallback' : ''}${allowLowerQuality ? ':lower-quality' : ''}${preferH264 ? ':h264' : ''}${preferCodec === 'hevc' ? ':hevc' : ''}:order-${sourceOrder.join('-')}`;
+    const result = options.bypassCache === true
+      ? await fetchPlayUrlFresh(
+          vid, sid, skipWeb, options.signal, quality, allowLowerQuality, contentType,
+          options.sdkPriority === true, sdkBatchVids, sdkFresh, sourceOrder, preferH264, preferCodec,
+        )
+      : await cachedRequest(cacheKey, 30000, signal => fetchPlayUrlFresh(
+          vid, sid, skipWeb, signal, quality, allowLowerQuality, contentType,
+          options.sdkPriority === true, sdkBatchVids, sdkFresh, sourceOrder, preferH264, preferCodec,
+        ), options);
     throwIfAborted(options.signal);
-    // Last-resort web recovery must not replace App priority during the penalty window.
-    if (skipWeb && result.source === 'web' && responseCache.get(cacheKey)?.value === result) responseCache.delete(cacheKey);
+    // Last-resort web 360P fallback must not stay cached when App providers are enabled,
+    // so the next retry immediately attempts high-resolution App sources again.
+    if (result.source === 'web' && (skipWeb || sourceOrder.some(id => id !== 'web'))
+        && responseCache.get(cacheKey)?.value === result) {
+      responseCache.delete(cacheKey);
+    }
     return result;
   } catch (error) {
     if (options.signal?.aborted) error = abortError(options.signal);
@@ -992,7 +1032,7 @@ function classifySourceFailure(source, error) {
     message: network.networkFailure ? `${networkDetails[network.networkFailure]}，请稍后重试` : '网络连接失败，请稍后重试' };
   if (code === 'PREVIEW_ONLY') return { source, code, message: '网页仅提供预览，未作为完整片源' };
   if (code === 'ANONYMOUS_LIMITED') return { source, code, message: '匿名设备暂时受限，已短暂跳过该来源' };
-  if (code === 'QUALITY_UNAVAILABLE') return { source, code, message: ['720p', '1080p'].includes(error?.quality)
+  if (code === 'QUALITY_UNAVAILABLE') return { source, code, message: DOWNLOAD_QUALITY_OPTIONS.includes(error?.quality)
     ? `本集暂无尺寸可确认且满足 ${error.quality} 的 H.264/HEVC 片源，未降级` : '未取得满足所选清晰度的片源，未降级' };
   if (code === 'NO_COMPATIBLE_SOURCE') return { source, code, message: '本集暂未提供兼容的 H.264/HEVC 片源' };
   if (code === 'BUSINESS_REJECTED') return { source, code, message: '接口暂时拒绝本次请求' };
@@ -1002,7 +1042,7 @@ function classifySourceFailure(source, error) {
 }
 
 function unavailableSources(sources, quality = 'auto') {
-  const names = { web: '网页', app: 'App', sdk: 'SDK', openhongguo: 'openhongguo', api: '旧接口' };
+  const names = { web: '网页', app: 'App', app_race: 'App 多节点竞速', sdk: 'SDK', openhongguo: 'openhongguo', api: '旧接口' };
   const publicLimited = sources.some(item => item.code === 'PUBLIC_ACCESS_LIMITED');
   const sdkFailure = sources.find(item => item.sdkFailure);
   const message = sdkFailure
@@ -1016,28 +1056,53 @@ function unavailableSources(sources, quality = 'auto') {
   return error;
 }
 
+function resultShortSide(result) {
+  const w = Number(result?.width);
+  const h = Number(result?.height);
+  if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) return Math.min(w, h);
+  const match = String(result?.quality || '').match(/(\d+)\s*p/i);
+  return match ? Number(match[1]) : 0;
+}
+
+function meetsRequestedQuality(result, quality, preferH264 = false) {
+  if (!result?.url) return false;
+  if (quality === 'auto') {
+    if (preferH264) return true;
+    const pixels = resultShortSide(result);
+    return pixels === 0 || pixels >= 1080;
+  }
+  const target = Number.parseInt(quality, 10) || 0;
+  return !target || resultShortSide(result) >= target;
+}
+
 async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'auto', allowLowerQuality = false,
-  contentType = '1004', sdkPriority = false, sdkBatchVids = undefined, sdkFresh = false) {
+  contentType = '1004', sdkPriority = false, sdkBatchVids = undefined, sdkFresh = false, sourceOrderOverride = null,
+  preferH264 = false, preferCodec = '') {
   throwIfAborted(signal);
   const sources = [];
-  const requestedOrder = playbackSourceOrder.getSourceOrder();
-  let order = skipWeb
+  const requestedOrder = sourceOrderOverride || playbackSourceOrder.getEnabledSourceOrder();
+  const isWebTokenVid = /^v\d+_[A-Za-z0-9_-]{8,128}$/.test(String(vid || ''));
+  let order = skipWeb && requestedOrder.includes('web')
     ? [...requestedOrder.filter(item => item !== 'web'), 'web']
     : requestedOrder;
   if (quality !== 'auto' && allowLowerQuality && order.includes('web')) {
     order = [...order.filter(item => item !== 'web'), 'web'];
   }
+  if (isWebTokenVid && order.includes('web')) {
+    order = ['web'];
+  }
 
   const fetchApp = async (attemptSignal) => {
     try {
       return await require('./app-source').fetchAppPlayUrl(String(vid), {
-        quality, allowLowerQuality, allowV8: true, allowSdk: false,
+        quality, allowLowerQuality, preferH264, preferCodec, allowV8: true, allowSdk: false,
         sdkPriority, contentType, signal: attemptSignal,
       });
     } catch (error) {
       throwIfAborted(signal);
       if (error.code === 'ERR_CANCELED') throw error;
       sources.push(sourceFailure('app', error));
+      if (error.code === 'EMPTY_RESPONSE') return null;
     }
     if (quality !== 'auto' && !allowLowerQuality) return null;
     const body = {
@@ -1049,7 +1114,7 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       const j = await apiCall('/novel/player/multi_video_model/preload/v1', body, 1, 6000, 0, attemptSignal);
       throwIfAborted(signal);
       const item = j?.data?.[vid] || {};
-      const [url, spadeA, codec] = parseModelVideo(item.video_model);
+      const [url, spadeA, codec] = parseModelVideo(item.video_model, { preferH264, preferCodec });
       if (url) return { url, spadeA, codec, source: 'api', vid: String(vid), userAgent: UA };
       sources.push(sourceFailure('api'));
     } catch (e) {
@@ -1062,25 +1127,51 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
 
   // Per-provider timeout budgets prevent stalled early providers from exhausting the 30s outer deadline.
   // SDK retains 20s to accommodate Windows PyInstaller/Unicorn cold-start on first episode.
-  const providerBudgets = { openhongguo: 9000, sdk: 20000, app: 12000, web: 8000 };
+  const providerBudgets = { openhongguo: 9000, sdk: 20000, app: 12000, app_race: 11000, web: 8000 };
+  let bestLower = null;
+  const deferLowerQuality = allowLowerQuality || (quality === 'auto' && !preferH264);
+  const acceptOrDefer = result => {
+    if (!result?.url) return null;
+    if (!deferLowerQuality || meetsRequestedQuality(result, quality, preferH264)) return result;
+    if (!bestLower || resultShortSide(result) > resultShortSide(bestLower)) bestLower = result;
+    return null;
+  };
 
   for (const provider of order) {
     throwIfAborted(signal);
+    if (provider === 'web' && bestLower) break;
     const budget = boundedSignal(signal, providerBudgets[provider] || 15000);
     const attemptSignal = budget.signal;
     try {
       if (provider === 'app') {
         const result = await fetchApp(attemptSignal);
-        if (result?.url) return result;
+        const accepted = acceptOrDefer(result);
+        if (accepted) return accepted;
+      } else if (provider === 'app_race') {
+        try {
+          const result = await require('./app-race-source').fetchAppRacePlayUrl(String(vid), {
+            quality, allowLowerQuality, preferH264, preferCodec, contentType,
+            batchVids: sdkBatchVids, bypassCache: sdkFresh === true, signal: attemptSignal,
+          });
+          throwIfAborted(signal);
+          const accepted = acceptOrDefer(result);
+          if (accepted) return accepted;
+          if (!result?.url) sources.push(sourceFailure('app_race'));
+        } catch (error) {
+          throwIfAborted(signal);
+          if (error.code === 'ERR_CANCELED' && !attemptSignal.aborted) throw error;
+          sources.push(sourceFailure('app_race', attemptSignal.aborted ? abortError(attemptSignal) : error));
+        }
       } else if (provider === 'sdk') {
         try {
           const result = await require('./app-source').fetchAppPlayUrl(String(vid), {
-            quality, allowLowerQuality, allowV8: false, allowSdk: true,
+            quality, allowLowerQuality, preferH264, preferCodec, allowV8: false, allowSdk: true,
             preferSdk: true, parallelSdk: true, sdkPriority: sdkPriority === true,
             contentType, sdkBatchVids, sdkFresh, signal: attemptSignal,
           });
           throwIfAborted(signal);
-          return result;
+          const accepted = acceptOrDefer(result);
+          if (accepted) return accepted;
         } catch (error) {
           throwIfAborted(signal);
           if (error.code === 'ERR_CANCELED' && !attemptSignal.aborted) throw error;
@@ -1093,15 +1184,17 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
         }
         const web = await fetchPlayUrlFromWeb(vid, sid, error => sources.push(sourceFailure('web', error)), attemptSignal);
         throwIfAborted(signal);
-        if (web?.url) return web;
+        const accepted = acceptOrDefer(web);
+        if (accepted) return accepted;
       } else if (provider === 'openhongguo') {
         try {
           const result = await require('./openhongguo-source').fetchPlayUrlSingle(String(vid), {
-            quality, allowLowerQuality, signal: attemptSignal,
+            quality, allowLowerQuality, preferH264, preferCodec, signal: attemptSignal,
           });
           throwIfAborted(signal);
-          if (result?.url) return result;
-          sources.push(sourceFailure('openhongguo'));
+          const accepted = acceptOrDefer(result);
+          if (accepted) return accepted;
+          if (!result?.url) sources.push(sourceFailure('openhongguo'));
         } catch (error) {
           throwIfAborted(signal);
           if (error.code === 'ERR_CANCELED' && !attemptSignal.aborted) throw error;
@@ -1112,6 +1205,7 @@ async function fetchPlayUrlFresh(vid, sid, skipWeb = false, signal, quality = 'a
       budget.dispose();
     }
   }
+  if (bestLower) return bestLower;
   throw unavailableSources(sources, allowLowerQuality ? 'auto' : quality);
 }
 
@@ -1531,6 +1625,10 @@ function decryptMp4File(srcPath, dstPath, key) {
   fs.writeFileSync(dstPath, finalBuf);
 }
 
+function clearResponseCache() {
+  responseCache.clear();
+}
+
 module.exports = {
   resolveSeriesId,
   fetchEpisodeList,
@@ -1538,6 +1636,7 @@ module.exports = {
   fetchPublicFallbackPlayUrl,
   fetchPlayUrlSingle,
   fetchPlayUrlFromWeb,
+  clearResponseCache,
   deriveKey,
   decryptMp4File,
   decryptMp4Buffer,

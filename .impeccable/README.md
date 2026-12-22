@@ -1,4 +1,4 @@
-<!-- 8.5 desktop official release; this directory keeps its existing scope. -->
+<!-- 8.6 desktop official release; this directory keeps its existing scope. -->
 <!-- 6.7 unified release. -->
 # 红果短剧 6.3 设计资料
 
@@ -10,3 +10,4 @@
 6.5沿用现有设计规范；界面新增中文／English选择，不改变来源内容。
 
 6.6沿用现有设计，增加TV轻量遥控页面；本轮发行跳过新界面测试，实际包状态见[6.6记录](../docs/release-6.6.md)。
+

@@ -20,6 +20,17 @@ const STATUS_ORDER = {
   completed: 4,
 };
 
+const VALID_DOWNLOAD_ENCODERS = ['auto', 'nvenc', 'amf', 'qsv', 'mf', 'videotoolbox', 'vaapi', 'cpu'];
+const DM_GPU_CHOICES = [
+  { value: 'auto', label: '自动显卡' },
+  { value: 'nvenc', label: 'NVIDIA NVENC', platforms: ['win32', 'linux'] },
+  { value: 'amf', label: 'AMD AMF', platforms: ['win32'] },
+  { value: 'qsv', label: 'Intel QSV', platforms: ['win32', 'linux'] },
+  { value: 'mf', label: 'MediaFoundation', platforms: ['win32'] },
+  { value: 'videotoolbox', label: 'VideoToolbox', platforms: ['darwin'] },
+  { value: 'vaapi', label: 'VAAPI', platforms: ['linux'] },
+];
+
 const isWaitingRetry = task => task.status === 'failed' && !!task.retryAt;
 const needsManualRetry = task => task.status === 'stopped' || task.status === 'failed' && !isWaitingRetry(task);
 const seriesKey = task => task.hongguoInfo?.series_id != null ? `series:${task.hongguoInfo.series_id}` : `task:${task.id}`;
@@ -65,7 +76,7 @@ function DownloadManager({ onNavigate, active = true }) {
   const [tasks, setTasks] = useState([]);
   const [selected, setSelected] = useState(new Set());
   const [toast, setToast] = useState(null);
-  const [queue, setQueue] = useState({ active: 0, queued: 0, maxConcurrent: 3 });
+  const [queue, setQueue] = useState({ active: 0, queued: 0, maxConcurrent: 3, postProcessing: 0, cooldownUntil: 0 });
   const [seriesList, setSeriesList] = useState([]);
   const [mergeSeriesId, setMergeSeriesId] = useState('');
   const [merging, setMerging] = useState(false);
@@ -78,6 +89,13 @@ function DownloadManager({ onNavigate, active = true }) {
   const [seriesFilter, setSeriesFilter] = useState('');
   const [orderVersion, setOrderVersion] = useState(0);
   const [loadError, setLoadError] = useState('');
+  const [cooldownNow, setCooldownNow] = useState(() => Date.now());
+  const [downloadCodec, setDownloadCodec] = useState('h264');
+  const [lastUnifiedCodec, setLastUnifiedCodec] = useState('h264');
+  const [codecSaving, setCodecSaving] = useState(false);
+  const [downloadEncoder, setDownloadEncoder] = useState('auto');
+  const [lastGpuEncoder, setLastGpuEncoder] = useState('auto');
+  const [encoderSaving, setEncoderSaving] = useState(false);
   const toastTimerRef = useRef(null);
   const moreActionsRef = useRef(null);
   const mergeRequestRef = useRef(false);
@@ -87,6 +105,78 @@ function DownloadManager({ onNavigate, active = true }) {
   const requests = useRef({ tasks: 0, queue: 0, series: 0, merges: 0 });
   const taskIndex = useRef(new Map());
   const downloadedSeries = useRef(new Set());
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncCodec = (settings) => {
+      if (cancelled || !settings || typeof settings !== 'object') return;
+      if (Object.prototype.hasOwnProperty.call(settings, 'download_codec')) {
+        const codec = ['h264', 'hevc', 'auto'].includes(settings.download_codec) ? settings.download_codec : 'h264';
+        setDownloadCodec(codec);
+        if (codec !== 'auto') setLastUnifiedCodec(codec);
+      }
+      if (Object.prototype.hasOwnProperty.call(settings, 'download_encoder')) {
+        const enc = VALID_DOWNLOAD_ENCODERS.includes(settings.download_encoder) ? settings.download_encoder : 'auto';
+        setDownloadEncoder(enc);
+        if (enc !== 'cpu') setLastGpuEncoder(enc);
+      }
+    };
+    window.electronAPI?.getSettings?.().then(syncCodec).catch(() => {});
+    const onSettings = (event) => syncCodec(event?.detail);
+    window.addEventListener('hongguo-playback-settings', onSettings);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('hongguo-playback-settings', onSettings);
+    };
+  }, [active]);
+
+  const toggleDownloadCodec = async (checked) => {
+    if (codecSaving || !window.electronAPI?.saveSettings) return;
+    const previous = downloadCodec;
+    const next = checked ? (lastUnifiedCodec === 'hevc' ? 'hevc' : 'h264') : 'auto';
+    setDownloadCodec(next);
+    setCodecSaving(true);
+    try {
+      const res = await window.electronAPI.saveSettings({ download_codec: next });
+      if (!res?.success) throw new Error(res?.error || '编码统一设置保存失败');
+      window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: { download_codec: next } }));
+      showToast(next === 'auto'
+        ? '已关闭编码统一：直接下载片源原编码，不再转码'
+        : `已开启编码统一（${next === 'hevc' ? 'HEVC' : 'H.264'}）：便于全集无损合并`);
+    } catch (error) {
+      setDownloadCodec(previous);
+      showToast(error?.message || '编码统一设置保存失败');
+    } finally {
+      setCodecSaving(false);
+    }
+  };
+
+  const changeDownloadEncoder = async (next) => {
+    if (encoderSaving || !VALID_DOWNLOAD_ENCODERS.includes(next) || next === downloadEncoder || !window.electronAPI?.saveSettings) return;
+    const previous = downloadEncoder;
+    setDownloadEncoder(next);
+    if (next !== 'cpu') setLastGpuEncoder(next);
+    setEncoderSaving(true);
+    try {
+      const res = await window.electronAPI.saveSettings({ download_encoder: next });
+      if (!res?.success) throw new Error(res?.error || '编码器设置保存失败');
+      window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: { download_encoder: next } }));
+      const label = DM_GPU_CHOICES.find(item => item.value === next)?.label || next;
+      showToast(next === 'cpu'
+        ? '已关闭显卡加速：下载编码改用 CPU 软件编码'
+        : `已开启显卡加速（${label}）：不支持时自动回退 CPU`);
+    } catch (error) {
+      setDownloadEncoder(previous);
+      showToast(error?.message || '编码器设置保存失败');
+    } finally {
+      setEncoderSaving(false);
+    }
+  };
+
+  const toggleGpuEncoding = (enabled) => {
+    const next = enabled ? (lastGpuEncoder !== 'cpu' ? lastGpuEncoder : 'auto') : 'cpu';
+    void changeDownloadEncoder(next);
+  };
 
   useEffect(() => {
     const menu = moreActionsRef.current;
@@ -134,6 +224,24 @@ function DownloadManager({ onNavigate, active = true }) {
       if (q && activeRef.current && request === requests.current.queue) setQueue(q);
     } catch (_) {}
   }, []);
+
+  useEffect(() => {
+    if (!active || !queue.cooldownUntil || queue.cooldownUntil <= Date.now()) return undefined;
+    setCooldownNow(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setCooldownNow(now);
+      if (now >= queue.cooldownUntil) {
+        clearInterval(timer);
+        loadQueue();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [active, queue.cooldownUntil, loadQueue]);
+
+  const cooldownSeconds = queue.cooldownUntil > cooldownNow
+    ? Math.max(1, Math.ceil((queue.cooldownUntil - cooldownNow) / 1000))
+    : 0;
 
   const loadSeriesList = useCallback(async (verifyFiles = true) => {
     const request = ++requests.current.series;
@@ -582,6 +690,59 @@ function DownloadManager({ onNavigate, active = true }) {
           <Zap size={15} />
           {t(failedCount > 0 ? `重试失败 (${failedCount})` : '重试失败')}
         </button>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={downloadCodec !== 'auto'}
+          aria-label={t("下载编码统一")}
+          disabled={codecSaving}
+          className={`btn btn-outline dm-codec-toggle ${downloadCodec !== 'auto' ? 'is-on' : ''}`}
+          onClick={() => toggleDownloadCodec(downloadCodec === 'auto')}
+          title={t(downloadCodec !== 'auto'
+            ? '已开启下载编码统一：个别编码不一致的分集会自动补转，便于无损合并；关闭后直接下载原编码不转码'
+            : '已关闭下载编码统一：直接下载片源原编码，不额外转码（下载更快）；如需全集无损合并可重新开启')}
+        >
+          <span className="dm-codec-dot" aria-hidden="true" />
+          <span>{t("编码统一")}</span>
+        </button>
+        {window.electronAPI?.platform !== 'android' && (() => {
+          const platform = window.electronAPI?.platform || (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform) ? 'darwin' : typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform) ? 'linux' : 'win32');
+          const gpuOn = downloadEncoder !== 'cpu';
+          const choices = DM_GPU_CHOICES.filter(item => !item.platforms || item.platforms.includes(platform) || item.value === downloadEncoder);
+          return (
+            <>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={gpuOn}
+                aria-label={t("显卡加速")}
+                disabled={encoderSaving}
+                className={`btn btn-outline dm-codec-toggle ${gpuOn ? 'is-on' : ''}`}
+                onClick={() => toggleGpuEncoding(!gpuOn)}
+                title={t(gpuOn
+                  ? '已开启下载显卡加速：编码统一时优先使用 GPU 硬件编码，不可用时自动回退 CPU；点击可关闭并改用 CPU'
+                  : '已关闭下载显卡加速：编码统一时仅使用 CPU 软件编码；点击可开启显卡硬件编码加速')}
+              >
+                <span className="dm-codec-dot" aria-hidden="true" />
+                <span>{t("显卡加速")}</span>
+              </button>
+              {gpuOn && (
+                <select
+                  className="input-field dm-encoder-select is-gpu"
+                  aria-label={t("下载显卡编码器")}
+                  disabled={encoderSaving}
+                  value={downloadEncoder}
+                  title={t("选择下载转码优先使用的显卡编码器；不支持时自动回退 CPU")}
+                  onChange={event => changeDownloadEncoder(event.target.value)}
+                >
+                  {choices.map(item => (
+                    <option key={item.value} value={item.value}>{t(item.label)}</option>
+                  ))}
+                </select>
+              )}
+            </>
+          );
+        })()}
         <details className="dm-more-actions" ref={moreActionsRef}><summary>{t("更多操作")}</summary><div className="dm-more-menu" onClick={event => { const button = event.target.closest('button'); if (button && !button.disabled) moreActionsRef.current.open = false; }}>
         <button
           className="btn btn-outline"
@@ -707,13 +868,21 @@ function DownloadManager({ onNavigate, active = true }) {
         </div>
       )}
 
-      {queue.active > 0 && (
+      {(queue.active > 0 || queue.postProcessing > 0 || (queue.queued > 0 && cooldownSeconds > 0)) && (
         <div className="dm-queue-bar">
           <span className="dm-queue-running">
-            <span className="dm-queue-pulse" />{t("正在并发下载 ")}<b>{t(queue.active)}</b> / {t(queue.maxConcurrent)}
+            <span className="dm-queue-pulse" />
+            {queue.active > 0 ? (
+              <>{t("正在并发下载 ")}<b>{t(queue.active)}</b> / {t(queue.maxConcurrent)}</>
+            ) : cooldownSeconds > 0 ? (
+              <>{t("取源冷却中，") }<b>{t(cooldownSeconds)}</b>{t(" 秒后自动继续")}</>
+            ) : (
+              <>{t("正在转码/后处理 ")}<b>{t(queue.postProcessing)}</b></>
+            )}
+            {queue.active > 0 && queue.postProcessing > 0 ? <>{t(" · 转码/后处理 ")}<b>{t(queue.postProcessing)}</b></> : null}
             {queue.queued > 0 ? <>{t(" · 队列等待 ")}<b>{t(queue.queued)}</b></> : null}
           </span>
-          <span className="dm-queue-hint">{t("并发数可在「设置 → 最大并发下载数」调整")}</span>
+          <span className="dm-queue-hint">{t(cooldownSeconds > 0 ? '点「继续全部」可立即恢复下载' : '并发数可在「设置 → 最大并发下载数」调整')}</span>
         </div>
       )}
 

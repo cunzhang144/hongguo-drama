@@ -1,13 +1,22 @@
+import { DOWNLOAD_QUALITY_OPTIONS, normalizeSavedDownloadQuality, downloadQualityLabel } from './qualityModel.mjs';
 import { t, useLanguage } from '../i18n';
 import React, { useState, useEffect, useRef } from 'react';
 import { useDanmakuSource, writeDanmakuSource } from './danmakuSource.mjs';
 import useDialogKeyboard from './useDialogKeyboard';
 import './Settings.css';
 import AppearanceSettings from './AppearanceSettings';
+import SidebarModulesSettings from './SidebarModulesSettings';
+
+const PURE_WATCH_MODE_STORAGE_KEY = 'hongguo:pure-watch-mode:v1';
+function writePureWatchMode(enabled) {
+  try {
+    if (enabled === true) window.localStorage?.setItem(PURE_WATCH_MODE_STORAGE_KEY, '1');
+    else window.localStorage?.removeItem(PURE_WATCH_MODE_STORAGE_KEY);
+  } catch {}
+}
 import ShortcutSettings from './ShortcutSettings';
 import StealthWakeRegion from './StealthWakeRegion.jsx';
 import CustomSources from './CustomSources';
-import SourcePackSettings from './SourcePackSettings';
 import BuiltinSources from './BuiltinSources';
 import AnnouncementSettings from './AnnouncementSettings';
 import { Settings, Folder, Check, Globe, X, RefreshCw, AlertCircle } from './icons';
@@ -31,6 +40,23 @@ const PORT_PRESETS = [
   { label: 'Shadowsocks', port: 1080 },
   { label: 'Burp / 抓包', port: 8080 },
 ];
+
+const TASTE_TAG_PRESETS = ['甜宠', '逆袭', '古装', '悬疑', '复仇', '重生', '都市', '喜剧', '虐恋', '战神'];
+const PASSTHROUGH_KEY_PRESETS = ['CommandOrControl+Shift+T', 'CommandOrControl+Shift+P', 'Alt+Shift+T'];
+const VALID_DOWNLOAD_ENCODERS = ['auto', 'nvenc', 'amf', 'qsv', 'mf', 'videotoolbox', 'vaapi', 'cpu'];
+const DOWNLOAD_GPU_CHOICES = [
+  { value: 'auto', label: '自动（优先可用显卡，不可用时回退 CPU）' },
+  { value: 'nvenc', label: 'NVIDIA 显卡（NVENC）', platforms: ['win32', 'linux'] },
+  { value: 'amf', label: 'AMD 显卡（AMF）', platforms: ['win32'] },
+  { value: 'qsv', label: 'Intel 显卡（QSV）', platforms: ['win32', 'linux'] },
+  { value: 'mf', label: 'Windows 通用显卡（MediaFoundation）', platforms: ['win32'] },
+  { value: 'videotoolbox', label: 'Apple 芯片 / 显卡（VideoToolbox）', platforms: ['darwin'] },
+  { value: 'vaapi', label: 'Linux 显卡（VAAPI）', platforms: ['linux'] },
+];
+
+function downloadGpuOptionsForPlatform(platform, currentValue) {
+  return DOWNLOAD_GPU_CHOICES.filter(item => !item.platforms || item.platforms.includes(platform) || item.value === currentValue);
+}
 
 /** 已保存设置 -> 当前生效的代理描述 */
 function describeProxy(settings) {
@@ -70,17 +96,90 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
   const savingRef = useRef(false);
   const refreshVersion = useRef(0);
   const pictureModeRequest = useRef({ pending: false, version: 0 });
+  const instantSwitchPending = useRef(new Set());
+  const [instantSwitchSaving, setInstantSwitchSaving] = useState({});
   const editedKeys = useRef(new Set());
   const savedTimer = useRef(null);
 
-  const withSettingsDefaults = value => ({ download_quality: 'auto', picture_in_picture_mode: 'custom', ...value });
+  const withSettingsDefaults = value => ({
+    download_quality: 'auto',
+    download_codec: 'h264',
+    download_encoder: 'auto',
+    download_allow_lower_quality: true,
+    fast_conversion: false,
+    max_concurrent_transcode: 1,
+    picture_in_picture_mode: 'custom',
+    lights_off_mode: false,
+    pure_watch_mode: false,
+    background_compat_transcode: false,
+    tray_enabled: false,
+    mouse_passthrough_key: 'CommandOrControl+Shift+T',
+    auto_next_season: true,
+    taste_prefer_tags: [],
+    taste_block_tags: [],
+    disliked_series_ids: [],
+    ...value,
+  });
+  const [tastePreferDraft, setTastePreferDraft] = useState('');
+  const [tasteBlockDraft, setTasteBlockDraft] = useState('');
+  const [tasteSaving, setTasteSaving] = useState(false);
+  const [tasteNotice, setTasteNotice] = useState('');
+  const [passthroughKeyDraft, setPassthroughKeyDraft] = useState('CommandOrControl+Shift+T');
+  const [passthroughKeyNotice, setPassthroughKeyNotice] = useState('');
+  const [hwDetecting, setHwDetecting] = useState(false);
+  const [hwDetectResult, setHwDetectResult] = useState(null);
+  const [hwDetectError, setHwDetectError] = useState('');
+  const [lastGpuEncoder, setLastGpuEncoder] = useState('auto');
+
+  const saveDownloadEncoderNow = async (nextEncoder) => {
+    if (!VALID_DOWNLOAD_ENCODERS.includes(nextEncoder) || instantSwitchPending.current.has('download_encoder')) return;
+    const prev = settings?.download_encoder || 'auto';
+    if (nextEncoder !== 'cpu') setLastGpuEncoder(nextEncoder);
+    instantSwitchPending.current.add('download_encoder');
+    setInstantSwitchSaving(curr => ({ ...curr, download_encoder: true }));
+    setSaveError('');
+    setSettings(curr => (curr ? { ...curr, download_encoder: nextEncoder } : curr));
+    try {
+      const res = await window.electronAPI.saveSettings({ download_encoder: nextEncoder });
+      if (!res?.success) throw new Error(res?.error || '编码器设置保存失败');
+      window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: { download_encoder: nextEncoder } }));
+    } catch (error) {
+      setSettings(curr => (curr ? { ...curr, download_encoder: prev } : curr));
+      setSaveError(error?.message || '编码器设置保存失败');
+    } finally {
+      instantSwitchPending.current.delete('download_encoder');
+      setInstantSwitchSaving(curr => ({ ...curr, download_encoder: false }));
+    }
+  };
+
+  const detectEncoders = async (force = true) => {
+    if (hwDetecting || typeof window.electronAPI?.detectHardwareEncoders !== 'function') return;
+    setHwDetecting(true);
+    setHwDetectError('');
+    try {
+      const res = await window.electronAPI.detectHardwareEncoders({ force });
+      if (res?.success) setHwDetectResult(res);
+      else setHwDetectError(res?.error || '硬件编码器检测失败');
+    } catch (error) {
+      setHwDetectError(error?.message || '硬件编码器检测失败');
+    } finally {
+      setHwDetecting(false);
+    }
+  };
 
   const loadSettings = async () => {
     const version = ++refreshVersion.current;
     setLoadError('');
     try {
       const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
-      if (version === refreshVersion.current) setSettings(fresh);
+      if (version === refreshVersion.current) {
+        writePureWatchMode(fresh.pure_watch_mode === true);
+        if (fresh.download_encoder && fresh.download_encoder !== 'cpu') setLastGpuEncoder(fresh.download_encoder);
+        setSettings(fresh);
+        setTastePreferDraft((fresh.taste_prefer_tags || []).join('，'));
+        setTasteBlockDraft((fresh.taste_block_tags || []).join('，'));
+        setPassthroughKeyDraft(fresh.mouse_passthrough_key || 'CommandOrControl+Shift+T');
+      }
     } catch (error) {
       if (version === refreshVersion.current) setLoadError(error.message || '设置加载失败，请重试');
     }
@@ -94,6 +193,10 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
     try {
       const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
       if (version !== refreshVersion.current || savingRef.current) return;
+      if (!instantSwitchPending.current.has('pure_watch_mode')) writePureWatchMode(fresh.pure_watch_mode === true);
+      if (!instantSwitchPending.current.has('download_encoder') && fresh.download_encoder && fresh.download_encoder !== 'cpu') {
+        setLastGpuEncoder(fresh.download_encoder);
+      }
       setSettings(prev => {
         if (!prev) return fresh;
         const merged = { ...fresh };
@@ -103,8 +206,16 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
         if (pictureModeRequest.current.pending || modeVersion !== pictureModeRequest.current.version) {
           merged.picture_in_picture_mode = prev.picture_in_picture_mode;
         }
+        for (const key of instantSwitchPending.current) {
+          if (Object.hasOwn(prev, key)) merged[key] = prev[key];
+        }
         return merged;
       });
+      if (!editedKeys.current.has('taste_prefer_tags')) setTastePreferDraft((fresh.taste_prefer_tags || []).join('，'));
+      if (!editedKeys.current.has('taste_block_tags')) setTasteBlockDraft((fresh.taste_block_tags || []).join('，'));
+      if (!editedKeys.current.has('mouse_passthrough_key')) {
+        setPassthroughKeyDraft(fresh.mouse_passthrough_key === undefined ? 'CommandOrControl+Shift+T' : String(fresh.mouse_passthrough_key || ''));
+      }
       setLoadError('');
     } catch (error) {
       if (version === refreshVersion.current) setLoadError(error.message || '设置加载失败，请重试');
@@ -156,6 +267,126 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
     }
   };
 
+  const toggleInstantSwitch = async (key, checked) => {
+    if (!settings || instantSwitchPending.current.has(key) || savingRef.current) return;
+    instantSwitchPending.current.add(key);
+    const previous = key === 'download_allow_lower_quality'
+      ? settings[key] !== false
+      : settings[key] === true;
+    const nextValue = !!checked;
+    setSettings(prev => ({ ...prev, [key]: nextValue }));
+    setInstantSwitchSaving(prev => ({ ...prev, [key]: true }));
+    setSaveError('');
+    try {
+      const result = await window.electronAPI.saveSettings({ [key]: nextValue });
+      if (!result?.success) throw new Error(result?.error || '设置保存失败，请重试');
+      if (key === 'pure_watch_mode') writePureWatchMode(nextValue);
+      const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
+      setSettings(prev => {
+        if (!prev) return fresh;
+        const merged = { ...fresh };
+        for (const editedKey of editedKeys.current) {
+          if (Object.hasOwn(prev, editedKey)) merged[editedKey] = prev[editedKey];
+        }
+        return merged;
+      });
+      window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: fresh }));
+    } catch (error) {
+      setSettings(prev => ({ ...prev, [key]: previous }));
+      setSaveError(error.message || '设置保存失败，请重试');
+    } finally {
+      instantSwitchPending.current.delete(key);
+      setInstantSwitchSaving(prev => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const mergeFreshSettings = fresh => {
+    setSettings(prev => {
+      if (!prev) return fresh;
+      const merged = { ...fresh };
+      for (const editedKey of editedKeys.current) {
+        if (Object.hasOwn(prev, editedKey)) merged[editedKey] = prev[editedKey];
+      }
+      return merged;
+    });
+  };
+
+  const saveTaste = async (preferInput = tastePreferDraft, blockInput = tasteBlockDraft) => {
+    if (!window.electronAPI?.saveTastePreferences || tasteSaving) return;
+    setTasteSaving(true);
+    setTasteNotice('');
+    try {
+      const res = await window.electronAPI.saveTastePreferences({ preferTags: preferInput, blockTags: blockInput });
+      if (!res?.success) throw new Error(res?.error || '口味偏好保存失败');
+      editedKeys.current.delete('taste_prefer_tags');
+      editedKeys.current.delete('taste_block_tags');
+      const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
+      mergeFreshSettings(fresh);
+      setTastePreferDraft((fresh.taste_prefer_tags || []).join('，'));
+      setTasteBlockDraft((fresh.taste_block_tags || []).join('，'));
+      window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: fresh }));
+      setTasteNotice('已保存刷剧口味偏好');
+    } catch (error) {
+      setTasteNotice(error.message || '口味偏好保存失败');
+    } finally {
+      setTasteSaving(false);
+    }
+  };
+
+  const splitTagTokens = raw => String(raw || '').split(/[,，、\n\r]+/).map(item => item.trim()).filter(Boolean);
+
+  const togglePresetTag = (kind, tag) => {
+    const raw = kind === 'prefer' ? tastePreferDraft : tasteBlockDraft;
+    const list = splitTagTokens(raw);
+    const exists = list.includes(tag);
+    const next = exists ? list.filter(item => item !== tag) : [...list, tag];
+    const nextText = next.join('，');
+    if (kind === 'prefer') {
+      editedKeys.current.add('taste_prefer_tags');
+      setTastePreferDraft(nextText);
+    } else {
+      editedKeys.current.add('taste_block_tags');
+      setTasteBlockDraft(nextText);
+    }
+  };
+
+  const clearDislikedSeries = async () => {
+    if (!window.electronAPI?.saveSettings) return;
+    setTasteSaving(true);
+    setTasteNotice('');
+    try {
+      const res = await window.electronAPI.saveSettings({ disliked_series_ids: [] });
+      if (!res?.success) throw new Error(res?.error || '清空失败');
+      try { window.localStorage?.removeItem?.('hongguo:immersive-hidden:v1'); } catch {}
+      const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
+      mergeFreshSettings(fresh);
+      window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: { ...fresh, __clearedDisliked: true } }));
+      setTasteNotice('已清空不感兴趣列表');
+    } catch (error) {
+      setTasteNotice(error.message || '清空失败');
+    } finally {
+      setTasteSaving(false);
+    }
+  };
+
+  const applyPassthroughKey = async (nextKey = passthroughKeyDraft) => {
+    if (!window.electronAPI?.setMousePassthroughKey) return;
+    setPassthroughKeyNotice('');
+    try {
+      const res = await window.electronAPI.setMousePassthroughKey(nextKey);
+      if (!res?.success) throw new Error(res?.error || '快捷键设置失败');
+      const appliedKey = String(res.key ?? '');
+      editedKeys.current.delete('mouse_passthrough_key');
+      setPassthroughKeyDraft(appliedKey);
+      const fresh = withSettingsDefaults(await window.electronAPI.getSettings());
+      mergeFreshSettings(fresh);
+      window.dispatchEvent(new CustomEvent('hongguo-playback-settings', { detail: fresh }));
+      setPassthroughKeyNotice(appliedKey ? t('已更新鼠标穿透快捷键：{0}', [appliedKey]) : t('已禁用鼠标穿透快捷键'));
+    } catch (error) {
+      setPassthroughKeyNotice(error.message || '快捷键设置失败');
+    }
+  };
+
   const selectFolder = async () => {
     try {
       const dir = await window.electronAPI.selectFolder();
@@ -171,7 +402,7 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
     setSaveError('');
     try {
       // Submit only edited fields; the main process merges newer playback options.
-      const editable = ['root', 'name_format', 'download_quality', 'download_metadata', 'cache_next_episode', 'compat_mode', 'auto_delete_watched', 'show_danmaku_controls', 'max_concurrent', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'app_updates_enabled'];
+      const editable = ['root', 'name_format', 'download_quality', 'download_codec', 'download_encoder', 'download_metadata', 'cache_next_episode', 'compat_mode', 'background_compat_transcode', 'lights_off_mode', 'auto_delete_watched', 'show_danmaku_controls', 'max_concurrent', 'max_concurrent_transcode', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'app_updates_enabled'];
       const submitted = {};
       for (const key of editable) {
         if (!Object.hasOwn(next, key)) continue;
@@ -282,6 +513,43 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
       </div>
 
       <section className="settings-card" aria-label={t("外观设置")}><AppearanceSettings active={active} /></section>
+      <section className="settings-card" aria-label={t("纯刷剧模式")}>
+        <div className="settings-group pure-watch-group">
+          <span className="settings-label">{t("纯刷剧模式（无互动极简版）")}</span>
+          <label className="proxy-switch-row">
+            <input
+              type="checkbox"
+              aria-label={t("开启纯刷剧模式")}
+              checked={settings.pure_watch_mode === true}
+              disabled={instantSwitchSaving.pure_watch_mode}
+              onChange={event => toggleInstantSwitch('pure_watch_mode', event.target.checked)}
+            />
+            <span className="proxy-switch-text">
+              {t("开启纯刷剧模式")}
+              <em>{t("默认关闭。勾选立即生效：隐藏热播推荐、沉浸刷剧、红果账号与弹幕/评论互动，仅保留本机观看记录且不触发云端同步；关闭后恢复原有设置与数据。")}</em>
+            </span>
+          </label>
+        </div>
+      </section>
+      <section className="settings-card" aria-label={t("下载画质降级")}>
+        <div className="settings-group">
+          <span className="settings-label">{t("下载画质自动降级")}</span>
+          <label className="proxy-switch-row">
+            <input
+              type="checkbox"
+              aria-label={t("允许自动降级下载低画质")}
+              checked={settings.download_allow_lower_quality !== false}
+              disabled={instantSwitchSaving.download_allow_lower_quality}
+              onChange={event => toggleInstantSwitch('download_allow_lower_quality', event.target.checked)}
+            />
+            <span className="proxy-switch-text">
+              {t("允许自动降级下载低画质")}
+              <em>{t("默认开启。勾选时，若选定清晰度暂不可用会自动降级下载更低画质并提示；关闭后严格按所选清晰度下载，未获取到对应画质时直接报错，不自动落盘低画质文件。")}</em>
+            </span>
+          </label>
+        </div>
+      </section>
+      <section className="settings-card" aria-label={t("侧边栏模块设置")}><SidebarModulesSettings pureWatchMode={settings.pure_watch_mode === true} /></section>
       <fieldset className="settings-card" disabled={saving} aria-label={t("网络代理")}>
         <div className="settings-group">
           <label className="settings-label">{t("网络代理")}</label>
@@ -318,7 +586,6 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
         <StealthWakeRegion active={active} focusRequest={wakeRegionFocus} />
       </section>}
       <BuiltinSources />
-      <SourcePackSettings />
       <CustomSources active={active} />
       <p className="settings-hint">{t("播放页顶部可开启小窗模式：窗口缩小、置顶并在支持的系统上跨虚拟桌面可见；鼠标移开时暂停隐藏，移回继续，Esc 或 Dock 可恢复主窗口。")}</p>
       <fieldset className="settings-card" disabled={saving}>
@@ -326,9 +593,74 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
           <span className="settings-label">{t("播放与缓存")}</span>
           <label className="proxy-switch-row"><input type="checkbox" checked={settings.cache_next_episode !== false} onChange={event => update('cache_next_episode', event.target.checked)} /><span className="proxy-switch-text">{t("缓存后续 2 集")}<em>{t("开始播放后最多预取接下来两集可在线播放的分集，减少连续切集等待；会使用网络流量。")}</em></span></label>
           <label className="proxy-switch-row"><input type="checkbox" checked={settings.compat_mode !== false} onChange={event => update('compat_mode', event.target.checked)} /><span className="proxy-switch-text">{t("自动兼容模式")}<em>{t("无法解码时尝试转码播放，解决部分黑屏有声问题。")}</em></span></label>
+          {window.electronAPI.platform !== 'android' && (
+            <>
+              <label className="proxy-switch-row"><input type="checkbox" aria-label={t("播放页关灯模式")} checked={settings.lights_off_mode === true} disabled={instantSwitchSaving.lights_off_mode} onChange={event => toggleInstantSwitch('lights_off_mode', event.target.checked)} /><span className="proxy-switch-text">{t("播放页关灯模式")}<em>{t("默认关闭。勾选立即生效：在播放页显示关灯／开灯按钮，可一键压暗周围界面、聚焦视频画面；取消勾选即隐藏该按钮。")}</em></span></label>
+              <label className="proxy-switch-row"><input type="checkbox" aria-label={t("缓存时后台预转码")} checked={settings.background_compat_transcode === true} disabled={instantSwitchSaving.background_compat_transcode} onChange={event => toggleInstantSwitch('background_compat_transcode', event.target.checked)} /><span className="proxy-switch-text">{t("缓存时后台预转码")}<em>{t("默认关闭。勾选立即生效：配合“缓存后续 2 集”，播放当前集时在后台把后续分集提前转为 H.264 兼容格式，切集直接播放（单任务低占用，不抢当前集）。")}</em></span></label>
+              <label className="proxy-switch-row"><input type="checkbox" aria-label={t("关闭窗口最小化到系统托盘")} checked={settings.tray_enabled === true} disabled={instantSwitchSaving.tray_enabled} onChange={event => toggleInstantSwitch('tray_enabled', event.target.checked)} /><span className="proxy-switch-text">{t("关闭窗口最小化到系统托盘")}<em>{t("勾选后，点击关闭按钮隐藏到系统托盘常驻，可通过托盘菜单随时恢复窗口或关闭鼠标穿透。")}</em></span></label>
+            </>
+          )}
+          <label className="proxy-switch-row"><input type="checkbox" aria-label={t("播完本季自动检索下一季")} checked={settings.auto_next_season !== false} disabled={instantSwitchSaving.auto_next_season} onChange={event => toggleInstantSwitch('auto_next_season', event.target.checked)} /><span className="proxy-switch-text">{t("播完本季自动检索下一季")}<em>{t("开启连播并看完最后一集时，自动检索同名续作并在播放区提示一键连看。")}</em></span></label>
           <label className="proxy-switch-row"><input type="checkbox" checked={settings.auto_delete_watched === true} onChange={event => update('auto_delete_watched', event.target.checked)} /><span className="proxy-switch-text">{t("看完自动删除")}<em>{t("看完一集后删除该集已下载的视频、在线播放缓存和转码缓存。下载文件会永久删除；需要时可重新下载。保存后生效。")}</em></span></label>
           <label className="proxy-switch-row"><input type="checkbox" aria-label={t("优先使用红果 App 搜索")} checked={settings.search_app_enabled === true} onChange={event => update('search_app_enabled', event.target.checked)} /><span className="proxy-switch-text">{t("优先使用红果 App 搜索")}<em>{t("失败或空结果自动回退官网；关闭此项时，官网无匹配或不可用仍会尝试 App 备用搜索。")}</em></span></label>
         </div>
+        {window.electronAPI.platform !== 'android' && window.electronAPI?.setMousePassthroughKey && (
+          <div className="settings-group">
+            <label className="settings-label" htmlFor="mouse-passthrough-key">{t("鼠标穿透全局快捷键")}</label>
+            <div className="preset-row">
+              {PASSTHROUGH_KEY_PRESETS.map(preset => (
+                <button key={preset} type="button" className={`btn-chip ${passthroughKeyDraft === preset ? 'btn-chip-primary' : ''}`}
+                  onClick={() => { setPassthroughKeyDraft(preset); void applyPassthroughKey(preset); }}>{preset}</button>
+              ))}
+            </div>
+            <div className="folder-row mt8">
+              <input id="mouse-passthrough-key" type="text" className="input-field" value={passthroughKeyDraft}
+                onChange={event => { editedKeys.current.add('mouse_passthrough_key'); setPassthroughKeyDraft(event.target.value); }} placeholder="CommandOrControl+Shift+T" />
+              <button type="button" className="btn btn-outline" onClick={() => applyPassthroughKey()}>{t("应用快捷键")}</button>
+            </div>
+            <p className="settings-hint">{t("开启鼠标穿透后，窗口会忽略鼠标点击，可用此全局快捷键或系统托盘菜单随时恢复。")}</p>
+            {passthroughKeyNotice && <p className="settings-hint" role="status">{t(passthroughKeyNotice)}</p>}
+          </div>
+        )}
+
+        {window.electronAPI?.saveTastePreferences && (
+          <div className="settings-group">
+            <span className="settings-label">{t("刷剧口味偏好与屏蔽标签")}</span>
+            <p className="settings-hint">{t("用于「沉浸刷剧」与「发现短剧」自动过滤不想看的题材并优先推荐偏好题材。")}</p>
+            <label className="settings-hint" htmlFor="taste-prefer-input">{t("偏好标签（逗号分隔，优先排序）")}</label>
+            <div className="preset-row">
+              {TASTE_TAG_PRESETS.map(tag => (
+                <button key={`prefer:${tag}`} type="button"
+                  className={`btn-chip ${splitTagTokens(tastePreferDraft).includes(tag) ? 'btn-chip-primary' : ''}`}
+                  onClick={() => togglePresetTag('prefer', tag)}>{t(tag)}</button>
+              ))}
+            </div>
+            <input id="taste-prefer-input" type="text" className="input-field mt8" value={tastePreferDraft}
+              placeholder={t("例如：甜宠，悬疑，古装")} onChange={event => { editedKeys.current.add('taste_prefer_tags'); setTastePreferDraft(event.target.value); }} />
+            <label className="settings-hint mt8" htmlFor="taste-block-input">{t("屏蔽标签（逗号分隔，自动隐藏）")}</label>
+            <div className="preset-row">
+              {TASTE_TAG_PRESETS.map(tag => (
+                <button key={`block:${tag}`} type="button"
+                  className={`btn-chip ${splitTagTokens(tasteBlockDraft).includes(tag) ? 'btn-chip-primary' : ''}`}
+                  onClick={() => togglePresetTag('block', tag)}>{t(tag)}</button>
+              ))}
+            </div>
+            <input id="taste-block-input" type="text" className="input-field mt8" value={tasteBlockDraft}
+              placeholder={t("例如：虐恋，战神")} onChange={event => { editedKeys.current.add('taste_block_tags'); setTasteBlockDraft(event.target.value); }} />
+            <div className="preset-row mt8">
+              <button type="button" className="btn btn-primary btn-sm" disabled={tasteSaving} onClick={() => saveTaste()}>
+                {t(tasteSaving ? '保存中…' : '保存口味偏好')}
+              </button>
+              {(settings.disliked_series_ids?.length || 0) > 0 && (
+                <button type="button" className="btn btn-outline btn-sm" disabled={tasteSaving} onClick={clearDislikedSeries}>
+                  {t("清空不感兴趣列表（{0} 部）", [settings.disliked_series_ids.length])}
+                </button>
+              )}
+            </div>
+            {tasteNotice && <p className="settings-hint" role="status">{t(tasteNotice)}</p>}
+          </div>
+        )}
+
         <div className="settings-group">
           <span className="settings-label">{t("弹幕按钮设置")}</span>
           <div className="settings-inline-save">
@@ -394,14 +726,108 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
         <div className="settings-group">
           <label className="settings-label" htmlFor="default-download-quality">{t("默认下载清晰度")}</label>
           <select id="default-download-quality" className="input-field select-field"
-            value={settings.download_quality || 'auto'} aria-describedby="default-download-quality-hint"
+            value={normalizeSavedDownloadQuality(settings.download_quality)} aria-describedby="default-download-quality-hint"
             onChange={(event) => update('download_quality', event.target.value)}>
-            <option value="auto">{t("自动（兼容优先）")}</option>
-            <option value="1080p">1080P</option>
-            <option value="720p">720P</option>
+            {DOWNLOAD_QUALITY_OPTIONS.map(quality => <option key={quality} value={quality}>{t(downloadQualityLabel(quality))}</option>)}
           </select>
           <p className="settings-hint" id="default-download-quality-hint">{t("保存后用于新建下载任务，也可在下载时单独选择。红果片源所选清晰度不可用或下载失败时，自动尝试更低清晰度，并在下载管理中提示；已有文件不自动删除或覆盖。")}</p>
         </div>
+
+        <div className="settings-group">
+          <label className="settings-label" htmlFor="default-download-codec">{t("下载编码统一")}</label>
+          <select id="default-download-codec" className="input-field select-field"
+            value={['h264', 'hevc', 'auto'].includes(settings.download_codec) ? settings.download_codec : 'h264'}
+            aria-describedby="default-download-codec-hint"
+            onChange={(event) => update('download_codec', event.target.value)}>
+            <option value="h264">{t("统一 H.264（推荐，支持全集无损合并与广泛兼容）")}</option>
+            <option value="hevc">{t("统一 HEVC（H.265，体积更小，支持全集无损合并）")}</option>
+            <option value="auto">{t("自动（保持片源原编码，不额外转码）")}</option>
+          </select>
+          <p className="settings-hint" id="default-download-codec-hint">{t("默认统一为 H.264：优先直下目标编码片源，仅当个别分集编码不一致时自动本地补转，避免同剧混杂 H.264 与 HEVC 导致无法无损合并。Windows/Linux 内置组件默认仅含 H.264 编码器，如选「统一 HEVC」遇非 HEVC 片源需切换为统一 H.264 或关闭编码统一。")}</p>
+        </div>
+
+        {window.electronAPI.platform !== 'android' && (() => {
+          const currentPlatform = appInfo?.platform || window.electronAPI.platform || (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform) ? 'darwin' : typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform) ? 'linux' : 'win32');
+          const encoderValue = VALID_DOWNLOAD_ENCODERS.includes(settings.download_encoder) ? settings.download_encoder : 'auto';
+          const gpuEnabled = encoderValue !== 'cpu';
+          const gpuChoice = gpuEnabled ? encoderValue : lastGpuEncoder;
+          const encoderOptions = downloadGpuOptionsForPlatform(currentPlatform, gpuChoice);
+          const availableHw = (hwDetectResult?.encoders || []).filter(item => item.h264 || item.hevc);
+          return (
+            <div className="settings-group">
+              <span className="settings-label">{t("下载显卡加速（GPU 编码）")}</span>
+              <label className="proxy-switch-row">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={t("开启下载显卡加速")}
+                  checked={gpuEnabled}
+                  disabled={instantSwitchSaving.download_encoder}
+                  onChange={event => saveDownloadEncoderNow(event.target.checked ? (lastGpuEncoder !== 'cpu' ? lastGpuEncoder : 'auto') : 'cpu')}
+                />
+                <span className="proxy-switch-text">
+                  {t("开启下载显卡加速")}
+                  <em>{t("勾选立即生效。开启后下载编码统一优先使用显卡硬件编码（支持 NVIDIA NVENC、AMD AMF、Apple VideoToolbox 等），不可用或出错时自动回退 CPU；关闭则仅使用 CPU 软件编码。")}</em>
+                </span>
+              </label>
+              {gpuEnabled && (
+                <div className="folder-row mt8">
+                  <select
+                    id="download-encoder"
+                    className="input-field select-field"
+                    aria-label={t("下载显卡编码器")}
+                    aria-describedby="download-encoder-hint"
+                    disabled={instantSwitchSaving.download_encoder}
+                    value={encoderValue}
+                    onChange={(event) => saveDownloadEncoderNow(event.target.value)}
+                  >
+                    {encoderOptions.map(item => {
+                      const detected = hwDetectResult?.encoders?.find(e => e.id === item.value);
+                      const suffix = detected
+                        ? (detected.h264 || detected.hevc ? t(' · 可用') : t(' · 不可用'))
+                        : '';
+                      return <option key={item.value} value={item.value}>{t(item.label)}{suffix}</option>;
+                    })}
+                  </select>
+                  {typeof window.electronAPI?.detectHardwareEncoders === 'function' && (
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={hwDetecting}
+                      onClick={() => detectEncoders(true)}
+                    >
+                      <RefreshCw size={15} className={hwDetecting ? 'spin' : ''} />
+                      {t(hwDetecting ? '检测中…' : '检测显卡编码器')}
+                    </button>
+                  )}
+                </div>
+              )}
+              <p className="settings-hint" id="download-encoder-hint">{t("切换立即生效并同步到下载管理顶部开关。如有多张显卡或驱动异常，可手动指定具体显卡编码器，或直接关闭开关退回 CPU 软编。")}</p>
+              {hwDetectResult && (
+                <p className="settings-hint" role="status">
+                  {availableHw.length > 0
+                    ? `${t("本机可用显卡编码器：")}${availableHw.map(item => `${item.label}（${[item.h264 && 'H.264', item.hevc && 'HEVC'].filter(Boolean).join(' / ')}）`).join('、')}`
+                    : t("未检测到可用显卡硬件编码器，下载转码将自动使用 CPU 软件编码。")}
+                </p>
+              )}
+              {hwDetectError && <p className="appearance-error" role="alert">{t(hwDetectError)}</p>}
+              <label className="proxy-switch-row mt8">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={t("播放兼容与 ByteVC2 转换使用显卡加速")}
+                  checked={settings.fast_conversion === true}
+                  disabled={instantSwitchSaving.fast_conversion}
+                  onChange={event => toggleInstantSwitch('fast_conversion', event.target.checked)}
+                />
+                <span className="proxy-switch-text">
+                  {t("播放兼容与 ByteVC2 转换使用显卡加速")}
+                  <em>{t("勾选立即生效。开启后在线兼容转码与 ByteVC2 解码后转换优先使用显卡加速，不支持时自动提示并回退 CPU（老电脑建议关闭）。")}</em>
+                </span>
+              </label>
+            </div>
+          );
+        })()}
 
         <div className="settings-group">
           <label className="settings-label">{t("最大并发下载数")}</label>
@@ -416,6 +842,22 @@ function SettingsPage({ active = true, preview = false, appInfo = null, wakeRegi
             ))}
           </select>
           <p className="settings-hint">{t("同时下载 ")}<b>{settings.max_concurrent || 3}</b>{t(" 集（保存后立即生效）。 并发越高越快，但可能触发接口限流，建议 3~5。")}</p>
+        </div>
+
+        <div className="settings-group">
+          <label className="settings-label" htmlFor="max-concurrent-transcode">{t("最大并发编码数")}</label>
+          <select
+            id="max-concurrent-transcode"
+            className="input-field select-field"
+            aria-label={t("最大并发编码数")}
+            value={settings.max_concurrent_transcode || 1}
+            onChange={(e) => update('max_concurrent_transcode', parseInt(e.target.value, 10))}
+          >
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+              <option key={n} value={n}>{t(n)}{t(" 个同时编码")}</option>
+            ))}
+          </select>
+          <p className="settings-hint">{t("同时编码 ")}<b>{settings.max_concurrent_transcode || 1}</b>{t(" 个视频（保存后立即生效）。多核 CPU 可适当调高以加快下载编码统一速度，建议 1~4。")}</p>
         </div>
 
 

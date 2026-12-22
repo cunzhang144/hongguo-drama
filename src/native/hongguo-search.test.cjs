@@ -58,11 +58,15 @@ test('unsafe covers are dropped and HTML entities are decoded', () => {
     searchList: [
       { video_data: { series_id: '1111111', series_title: '甲 &amp; 乙', series_cover: 'javascript:alert(1)' } },
       { video_data: { series_id: '2222222', series_title: '丙', series_cover: 'http://img.example/c.png' } },
+      { video_data: { series_id: '3333333', series_title: '丁', series_cover: 'http://127.0.0.1/private.png' } },
+      { video_data: { series_id: '4444444', series_title: '戊', series_cover: 'http://[::1]/private.png' } },
     ],
   });
   assert.equal(parsed.results[0].series_title, '甲 & 乙');
   assert.equal(parsed.results[0].cover, '');
   assert.equal(parsed.results[1].cover, 'http://img.example/c.png');
+  assert.equal(parsed.results[2].cover, '');
+  assert.equal(parsed.results[3].cover, '');
 });
 
 test('missing searchList is a format error so the caller can fall back to page sniffing', () => {
@@ -142,4 +146,17 @@ test('empty keywords are rejected without a request', async () => {
   let calls = 0;
   await assert.rejects(searchHongguo('   ', { request: async () => { calls++; } }), /搜索词/);
   assert.equal(calls, 0);
+});
+
+test('search payload extracts rating and heat metrics when present', () => {
+  const parsed = parseSearchResponse({
+    searchList: [
+      { video_data: { series_id: '1111111', series_title: '同IP甲版', score: '9.3', hot_score: 12500000 } },
+      { video_data: { series_id: '2222222', series_title: '同IP乙版', rating: 8.6, heat_text: '680万热度' } },
+    ],
+  });
+  assert.equal(parsed.results[0].rating, 9.3);
+  assert.equal(parsed.results[0].heat, '1250万热度');
+  assert.equal(parsed.results[1].rating, 8.6);
+  assert.equal(parsed.results[1].heat, '680万热度');
 });

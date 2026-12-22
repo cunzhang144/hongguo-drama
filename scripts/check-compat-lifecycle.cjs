@@ -69,6 +69,32 @@ async function check(name, fn) { try { await fn(); console.log('PASS ' + name); 
     const result = await h.handlers['transcode-for-playback']({}, { ...payload('locked'), force: false });
     assert.equal(result.success, false); assert.match(result.error, /锁定/); assert.equal(h.metrics.media, 0); assert.equal(h.children.length, 0);
   });
+  await check('compatibility cache receipts reject changed source identities', async () => {
+    const h = load(), out = h.context.compatPathFor('xifan:S', 1);
+    fs.writeFileSync(out, Buffer.alloc(120000));
+    h.context.out = out;
+    h.context.seedPayload = { seriesId: 'xifan:S', vid: 'xifan:v', vidIndex: 1, quality: 'auto' };
+    h.run('writeCompatReceipt(out, seedPayload)');
+    assert.equal(h.run("compatReceiptMatches(out, seedPayload)"), true);
+    h.context.changedPayload = { ...h.context.seedPayload, vid: 'xifan:v-next' };
+    assert.equal(h.run("compatReceiptMatches(out, changedPayload)"), false);
+  });
+  await check('online cache lookup requires the original episode, video and quality receipt', async () => {
+    const h = load(), probe = p => h.handlers['check-compat-cache']({}, p);
+    const episode = { seriesId: '10', vidIndex: 2, vid: '21', quality: '1080p' };
+    const out = h.context.compatPathFor('10', 2, '1080p');
+    fs.writeFileSync(out, Buffer.alloc(120000));
+    assert.equal((await probe(episode)).ready, false);
+    h.context.writeCompatReceipt(out, episode);
+    const hit = await probe(episode);
+    assert.equal(hit.ready, true);
+    assert.match(hit.url, /^hongguo-local:\/\/f\//);
+    for (const change of [{ seriesId: '11' }, { vidIndex: 3 }, { vid: '22' }, { quality: '720p' }]) {
+      assert.equal((await probe({ ...episode, ...change })).ready, false);
+    }
+    h.context.writeCompatReceipt(out, episode, out);
+    assert.equal((await probe(episode)).ready, false, 'do not substitute a local file conversion');
+  });
   await check('clear cache cancels permission-pending jobs before they can publish output', async () => {
     const gate = deferred(), h = load({ permission: () => gate.promise });
     const started = h.handlers['transcode-for-playback']({}, payload('clear')); await tick();
@@ -109,7 +135,8 @@ async function check(name, fn) { try { await fn(); console.log('PASS ' + name); 
     assert.equal(h.metrics.permissions, 1, 'new work started during cache cleanup');
     gate.resolve(unlocked); await clearing;
     assert.equal((await old).success, false); assert.equal((await next).success, true);
-    assert.equal(h.metrics.media, 1); assert.equal(fs.readdirSync(h.context.getCompatDir()).length, 1);
+    assert.equal(h.metrics.media, 1);
+    assert.equal(fs.readdirSync(h.context.getCompatDir()).filter(name => name.endsWith('.mp4')).length, 1);
   });
   await check('actual hardware failure retries once with software and reports final encoder', async () => {
     const h = load({ encoder: 'h264_videotoolbox', exitCodes: [1, 0] });
@@ -117,7 +144,10 @@ async function check(name, fn) { try { await fn(); console.log('PASS ' + name); 
     assert.equal(result.success, true, 'hardware failure should retry in software');
     assert.equal(result.encoder, 'libx264'); assert.equal(h.children.length, 2);
     assert.deepEqual(h.children.map(child => child.args[child.args.indexOf('-c:v') + 1]), ['h264_videotoolbox', 'libx264']);
-    assert.deepEqual(fs.readdirSync(h.context.getCompatDir()), [path.basename(h.context.compatPathFor('xifan:S', 1))]);
+    assert.deepEqual(
+      fs.readdirSync(h.context.getCompatDir()).filter(name => name.endsWith('.mp4')),
+      [path.basename(h.context.compatPathFor('xifan:S', 1))],
+    );
   });
   await check('software fallback failure stops after two attempts and cleans temporary files', async () => {
     const h = load({ encoder: 'h264_nvenc', exitCodes: [1, 2] });

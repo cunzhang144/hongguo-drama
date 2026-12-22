@@ -12,6 +12,10 @@ const videoEnhancementStub = {
 const shortcutSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/shortcuts.js'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
 const seriesPickerSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/SeriesPicker.jsx'), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
 const playerDialogsSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/PlayerDialogs.jsx'), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
+const playerHelpersSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/playerHelpers.mjs'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+const qualityModelSource = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/qualityModel.mjs'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+const playerDisplaySource = transformSync(fs.readFileSync(path.join(__dirname, '../src/playerDisplay.mjs'), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+const qualityOptions = require('../src/native/quality-options.json');
 const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/components/Player.jsx'), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
 
 function mount({ local = false, localIndexes = [], localQuality, saved = null, transcode, prepare, props = {}, episodeCount = 2, gpuState = null, storage = new Map(), seriesId = 'A', settings = {}, lockedIndexes = [], apiOverrides = {}, now = () => Date.now() } = {}) {
@@ -93,6 +97,19 @@ function mount({ local = false, localIndexes = [], localQuality, saved = null, t
   const popupDocument = { ...document, defaultView: floatingWindow };
   const shortcutModule = { exports: {} };
   vm.runInNewContext(shortcutSource, { module: shortcutModule, exports: shortcutModule.exports, window, Event });
+  const playerHelpersModule = { exports: {} };
+  vm.runInNewContext(playerHelpersSource, { module: playerHelpersModule, exports: playerHelpersModule.exports, window });
+  const qualityModelModule = { exports: {} };
+  vm.runInNewContext(qualityModelSource, {
+    module: qualityModelModule,
+    exports: qualityModelModule.exports,
+    require: n => n === '../native/quality-options.json' ? qualityOptions : {},
+  });
+  const playerDisplayModule = { exports: {} };
+  vm.runInNewContext(playerDisplaySource, {
+    module: playerDisplayModule,
+    exports: playerDisplayModule.exports,
+  });
   const loadChildComponent = (code) => {
     const mod = { exports: {} };
     vm.runInNewContext(code, { module: mod, exports: mod.exports, window, document, console, require: n => n === 'react' ? react : n === '../i18n' ? i18nStub : {} });
@@ -103,7 +120,7 @@ function mount({ local = false, localIndexes = [], localQuality, saved = null, t
   const seriesPickerModule = loadChildComponent(seriesPickerSource);
   const playerDialogsModule = loadChildComponent(playerDialogsSource);
   const setTimer = (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; };
-  const context = { module: { exports: {} }, Date: class extends Date { static now() { return now(); } }, require: n => n === '../i18n' ? i18nStub : n === './SeriesPicker' ? seriesPickerModule : n === './PlayerDialogs' ? playerDialogsModule : n === './SoftwareVideo' ? { __esModule: true, default: 'video' } : n === 'react-dom' ? { createPortal: children => children } : n === './useFloatingPlayer' ? { __esModule: true, default: () => ({ host: {}, attachSlot() {}, floating, toggle() { floating = !floating; stage.ownerDocument = floating ? popupDocument : document; render(); } }) } : n === 'react' ? react : n === './useDialogKeyboard' ? () => {} : n === '../shortcuts' ? shortcutModule.exports : n === './VideoEnhancement' ? { ...videoEnhancementStub, usePlaybackGpuState: () => gpuState } : n === './danmakuSource.mjs' ? { useDanmakuSource: () => 'official', writeDanmakuSource() {} } : n === './OfficialDanmaku' ? { useOfficialDanmaku: ({ preferences, active }) => ({ ...preferences, active }) } : n === './CommentDanmaku' ? { useCommentDanmaku: () => ({ enabled: false, settings: {}, comments: [] }) } : {}, window, document, navigator: {}, crypto: require('node:crypto').webcrypto, setTimeout: setTimer, clearTimeout: id => timers.delete(id), setInterval: setTimer, clearInterval: id => timers.delete(id), requestAnimationFrame: fn => setTimer(fn, 0), cancelAnimationFrame: id => timers.delete(id), console };
+  const context = { module: { exports: {} }, Date: class extends Date { static now() { return now(); } }, require: n => n === '../i18n' ? i18nStub : n === './qualityModel.mjs' ? qualityModelModule.exports : n === './playerHelpers.mjs' ? playerHelpersModule.exports : n === '../playerDisplay.mjs' ? playerDisplayModule.exports : n === './SeriesPicker' ? seriesPickerModule : n === './PlayerDialogs' ? playerDialogsModule : n === './SoftwareVideo' ? { __esModule: true, default: 'video' } : n === 'react-dom' ? { createPortal: children => children } : n === './useFloatingPlayer' ? { __esModule: true, default: () => ({ host: {}, attachSlot() {}, floating, toggle() { floating = !floating; stage.ownerDocument = floating ? popupDocument : document; render(); } }) } : n === 'react' ? react : n === './useDialogKeyboard' ? () => {} : n === '../shortcuts' ? shortcutModule.exports : n === './VideoEnhancement' ? { ...videoEnhancementStub, usePlaybackGpuState: () => gpuState } : n === './danmakuSource.mjs' ? { useDanmakuSource: () => 'official', writeDanmakuSource() {} } : n === './OfficialDanmaku' ? { useOfficialDanmaku: ({ preferences, active }) => ({ ...preferences, active }) } : n === './CommentDanmaku' ? { useCommentDanmaku: () => ({ enabled: false, settings: {}, comments: [] }) } : {}, window, document, navigator: {}, crypto: require('node:crypto').webcrypto, setTimeout: setTimer, clearTimeout: id => timers.delete(id), setInterval: setTimer, clearInterval: id => timers.delete(id), requestAnimationFrame: fn => setTimer(fn, 0), cancelAnimationFrame: id => timers.delete(id), console };
   context.exports = context.module.exports;
   vm.runInNewContext(source, context);
   const nodes = () => { const out = []; const walk = n => { if (!n || typeof n !== 'object') return; out.push(n); n.children?.forEach(walk); }; walk(tree); return out; };
@@ -134,7 +151,7 @@ function mount({ local = false, localIndexes = [], localQuality, saved = null, t
     return event;
   };
   render();
-  return { props, render, flush, find, media, metadata, saves, prepares, transcodes, cancelled, events, timers, listenerOptions, mediaCalls, document, dispatchKey,
+  return { props, render, flush, find, media, metadata, saves, prepares, transcodes, cancelled, events, documentEvents, timers, listenerOptions, mediaCalls, document, dispatchKey,
     releases, settingsSaved, stage, scrollArea, mediaEvents,
     text: () => text(tree),
     historyUpdated: payload => [...historyListeners].forEach(listener => listener(payload)),
@@ -225,6 +242,57 @@ if (require.main === module) (async () => {
     assert.ok(!ui.find(n => n.type === 'p' && n.children.includes('当前片源无法正常解码')));
     assert.ok(ui.button('重新连接片源')); assert.ok(!ui.button('转码后播放'), 'unavailable sources must not offer a decoder-only repair');
     ui.unmount();
+  });
+  await test('only online playback carries the account consent on pause', async () => {
+    for (const local of [true, false]) {
+      const ui = mount({ local, saved: { vid_index: 1, currentTime: 5 }, apiOverrides: {
+        setProgressSync: async () => {},
+        getAccountStatus: async () => ({ progress: { syncId: 'session' } }),
+      } });
+      try {
+        await ui.flush(); ui.metadata(); await ui.flush();
+        if (local) assert.ok(ui.saves.every(save => !save[3]?.syncId), 'local playback must never carry account sync consent');
+        ui.media.currentTime = 16.7; ui.media.pause();
+        ui.find(node => node.type === 'video').props.onPause({ currentTarget: ui.media });
+        assert.equal(ui.saves.at(-1)[3].syncId, local ? undefined : 'session');
+      } finally { ui.unmount(); }
+    }
+  });
+  await test('pause before account status resolves still reports online progress once consent arrives', async () => {
+    let resolveStatus;
+    const ui = mount({ saved: { vid_index: 1, currentTime: 5 }, apiOverrides: {
+      setProgressSync: async () => {},
+      getAccountStatus: () => new Promise(resolve => { resolveStatus = resolve; }),
+    } });
+    try {
+      await ui.flush(); ui.metadata(); await ui.flush();
+      ui.media.currentTime = 16.7; ui.media.pause();
+      ui.find(node => node.type === 'video').props.onPause({ currentTarget: ui.media });
+      assert.ok(ui.saves.every(save => !save[3]?.syncId));
+      resolveStatus({ success: true, progress: { syncId: 'late-session' } });
+      await ui.flush();
+      const synced = ui.saves.find(save => save[1] === 1 && save[2] === 16.7 && save[3]?.syncId === 'late-session');
+      assert.ok(synced, 'the paused position must be reported after the consent arrives');
+      assert.equal(synced[3].syncOnly, true, 'the delayed account upload must not rewrite the local history record');
+    } finally { ui.unmount(); }
+  });
+  await test('switching episodes before account status resolves reports the old episode without rewriting the new one', async () => {
+    let resolveStatus;
+    const ui = mount({ saved: { vid_index: 1, currentTime: 5 }, apiOverrides: {
+      setProgressSync: async () => {},
+      getAccountStatus: () => new Promise(resolve => { resolveStatus = resolve; }),
+    } });
+    try {
+      await ui.flush(); ui.metadata(); await ui.flush();
+      ui.media.currentTime = 12.5;
+      ui.episode(2);
+      await ui.flush();
+      assert.ok(ui.saves.some(save => save[1] === 1 && save[2] === 12.5 && !save[3]?.syncId));
+      resolveStatus({ success: true, progress: { syncId: 'late-session' } });
+      await ui.flush();
+      assert.ok(ui.saves.some(save => save[1] === 1 && save[2] === 12.5
+        && save[3]?.syncId === 'late-session' && save[3]?.syncOnly === true));
+    } finally { ui.unmount(); }
   });
   await test('saved online episode resumes after metadata', async () => {
     const ui = mount({ saved: { vid_index: 2, currentTime: 34 } }); await ui.flush();
@@ -509,6 +577,87 @@ if (require.main === module) (async () => {
     await ui.flush();
     assert.ok(ui.button('高质量分辨率合并'), 'late success from a closed dialog must not close the new dialog');
     ui.unmount();
+  });
+  await test('timeupdate persists local progress every 5s (2.5s at fast rate) while keeping cloud sync at 15s', async () => {
+    let clock = 10_000;
+    const ui = mount({
+      episodeCount: 3,
+      saved: { vid_index: 1, currentTime: 5 },
+      now: () => clock,
+      apiOverrides: {
+        setProgressSync: async () => {},
+        getAccountStatus: async () => ({ progress: { syncId: 'sync-15s' } }),
+      },
+    });
+    try {
+      await ui.flush(); ui.metadata(); await ui.flush();
+      const localSaves = () => ui.saves.filter(save => save[3]?.syncOnly !== true);
+      const cloudSaves = () => ui.saves.filter(save => save[3]?.syncId === 'sync-15s');
+      assert.equal(localSaves().length, 1, 'initial play saves local resume position once');
+      assert.equal(cloudSaves().length, 1, 'initial play reports cloud progress once consent resolves');
+      const fireTimeUpdate = (time, advanceMs) => {
+        clock += advanceMs;
+        ui.media.currentTime = time;
+        ui.find(n => n.type === 'video').props.onTimeUpdate({ currentTarget: ui.media });
+      };
+      // 2s elapsed at 1x -> neither regular (5s) nor fast-rate (delta >= 5s) threshold met
+      fireTimeUpdate(7, 2000);
+      assert.equal(localSaves().length, 1);
+      // 5s elapsed at 1x -> local saves, cloud stays throttled (< 15s)
+      fireTimeUpdate(10, 3000);
+      assert.equal(localSaves().length, 2);
+      assert.equal(localSaves().at(-1)[2], 10);
+      assert.equal(cloudSaves().length, 1, 'local 5s save must not exceed 15s cloud sync cadence');
+      // 2.5s elapsed at 2x (delta = 5s) -> fast-rate local save fires, cloud still < 15s
+      fireTimeUpdate(15, 2500);
+      assert.equal(localSaves().length, 3);
+      assert.equal(localSaves().at(-1)[2], 15);
+      assert.equal(cloudSaves().length, 1);
+      // Total 15s elapsed since last cloud sync -> both local and cloud sync fire
+      fireTimeUpdate(25, 7500);
+      assert.equal(localSaves().length, 4);
+      assert.equal(localSaves().at(-1)[2], 25);
+      assert.equal(cloudSaves().length, 2, 'cloud sync resumes once 15s have elapsed');
+      assert.equal(cloudSaves().at(-1)[2], 25);
+    } finally { ui.unmount(); }
+  });
+  await test('debounced seek persistence, duplicate metadata preservation, visibility flush and fresh resume episode', async () => {
+    const ui = mount({
+      local: true,
+      episodeCount: 4,
+      saved: { vid_index: 3, currentTime: 44 },
+      props: { target: { seriesId: 'A', vidIndex: 1, resume: true, ts: 1 } },
+    });
+    try {
+      await ui.flush();
+      assert.equal(ui.find(n => n.type === 'video').props.src, 'file:///mock-3.mp4',
+        'resume:true must prefer persisted episode over stale row vidIndex');
+      ui.metadata();
+      assert.equal(ui.media.currentTime, 44, 'resume:true must keep persisted second');
+      const afterPlay = ui.saves.length;
+      // Duplicate loadedmetadata on the same media (e.g. floating player DOM reparenting) must keep played=true.
+      ui.media.play = async () => {};
+      ui.find(n => n.type === 'video').props.onLoadedMetadata({ currentTarget: ui.media });
+      // Rapid seeks debounce into a single save after 400ms.
+      ui.media.currentTime = 52;
+      ui.find(n => n.type === 'video').props.onSeeked({ currentTarget: ui.media });
+      ui.media.currentTime = 68;
+      ui.find(n => n.type === 'video').props.onSeeked({ currentTarget: ui.media });
+      assert.equal(ui.saves.length, afterPlay, 'rapid seeks must debounce before saving');
+      const seekTimers = [...ui.timers.entries()].filter(([, timer]) => timer.delay === 400);
+      assert.equal(seekTimers.length, 1, 'latest seek replaces the pending debounce timer');
+      ui.timers.delete(seekTimers[0][0]);
+      seekTimers[0][1].fn();
+      assert.equal(ui.saves.length, afterPlay + 1, 'debounced seek must save after duplicate loadedmetadata');
+      assert.equal(ui.saves.at(-1)[1], 3);
+      assert.equal(ui.saves.at(-1)[2], 68);
+      // Hiding the document flushes the current second immediately.
+      ui.media.currentTime = 73;
+      ui.document.visibilityState = 'hidden';
+      ui.documentEvents.get('visibilitychange')?.();
+      assert.equal(ui.saves.at(-1)[1], 3);
+      assert.equal(ui.saves.at(-1)[2], 73);
+    } finally { ui.unmount(); }
   });
   process.exitCode = failures ? 1 : 0;
 })();

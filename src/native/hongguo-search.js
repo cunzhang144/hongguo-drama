@@ -7,6 +7,7 @@
  * 接口未公开，字段或可用性可能变化：调用方应保留页面嗅探作为兜底。
  */
 const axios = require('axios');
+const { normalizeCoverUrl } = require('./cover-url');
 
 const SITE_ORIGIN = 'https://hongguoduanju.com';
 const SEARCH_ENDPOINT = `${SITE_ORIGIN}/api/search/result`;
@@ -56,7 +57,7 @@ function cleanText(value) {
 
 function safeCover(value) {
   const url = cleanUrl(value);
-  return /^https?:\/\//i.test(url) ? url : '';
+  return normalizeCoverUrl(url);
 }
 
 function episodeCountOf(video) {
@@ -65,6 +66,61 @@ function episodeCountOf(video) {
   const right = String(video?.episode_right_text || '');
   const match = right.match(/(\d+)\s*集/);
   return match ? Number(match[1]) : 0;
+}
+
+function ratingOf(...sources) {
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const key of ['rating', 'score', 'series_score', 'book_score', 'score_text']) {
+      const raw = src[key];
+      if (raw == null || raw === '') continue;
+      const text = String(raw).trim();
+      const match = text.match(/^(\d+(?:\.\d+)?)\s*分?$/);
+      if (!match) continue;
+      const num = Number(match[1]);
+      if (Number.isFinite(num) && num > 0 && num <= 10) return Math.round(num * 10) / 10;
+    }
+  }
+  return null;
+}
+
+function formatHeatCount(num) {
+  if (!Number.isFinite(num) || num <= 0) return '';
+  if (num >= 1e8) return `${(num / 1e8).toFixed(1).replace(/\.0$/, '')}亿热度`;
+  if (num >= 1e4) return `${(num / 1e4).toFixed(1).replace(/\.0$/, '')}万热度`;
+  return `${Math.round(num)}热度`;
+}
+
+function normalizeHeatText(value) {
+  if (value == null) return '';
+  if (typeof value === 'number') return formatHeatCount(value);
+  const text = cleanText(value);
+  if (!text) return '';
+  if (/^\d+(?:\.\d+)?$/.test(text)) return formatHeatCount(Number(text));
+  if (/^[\d.,]+\s*[万亿]$/.test(text)) return `${text.replace(/\s+/g, '')}热度`;
+  if (/[\d.,]+\s*[万亿]?\s*(?:热度|在看|播放|人看|赞|收藏)/.test(text)) return text.slice(0, 32);
+  return '';
+}
+
+function heatOf(...sources) {
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const key of ['heat_text', 'heatText', 'hot_text', 'hotText', 'heat', 'popularity_text', 'read_count_text', 'play_count_text']) {
+      const formatted = normalizeHeatText(src[key]);
+      if (formatted) return formatted;
+    }
+    for (const key of ['hot_score', 'popularity', 'heat_value', 'heat_num', 'play_count', 'watch_count', 'read_count']) {
+      const formatted = normalizeHeatText(src[key]);
+      if (formatted) return formatted;
+    }
+    if (Array.isArray(src.sub_title_list)) {
+      for (const entry of src.sub_title_list) {
+        const formatted = normalizeHeatText(typeof entry === 'string' ? entry : entry?.content || entry?.text);
+        if (formatted) return formatted;
+      }
+    }
+  }
+  return '';
 }
 
 function tagsOf(video) {
@@ -107,6 +163,8 @@ function parseSearchResponse(payload) {
     const title = cleanText(video?.series_name || video?.series_title || item?.name || video?.title || '');
     if (!/^\d{6,}$/.test(seriesId) || !title || seen.has(seriesId)) continue;
     seen.add(seriesId);
+    const rating = ratingOf(video, item);
+    const heat = heatOf(video, item);
     results.push({
       series_id: seriesId,
       series_title: title,
@@ -114,6 +172,8 @@ function parseSearchResponse(payload) {
       episode_count: episodeCountOf(video),
       tags: tagsOf(video),
       description: cleanText(video?.series_intro || ''),
+      ...(rating !== null ? { rating } : {}),
+      ...(heat ? { heat } : {}),
       url: `${SITE_ORIGIN}/detail?series_id=${seriesId}`,
     });
   }

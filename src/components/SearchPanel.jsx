@@ -7,7 +7,7 @@ import { readSearchHistory, saveSearchTerm, removeSearchTerm, clearSearchHistory
 
 import useMediaSources from './useMediaSources';
 import { mediaSourceLabel } from './mediaSourcesModel.mjs';
-import { rankSearchResults } from './searchRanking.mjs';
+import { rankSearchResults, formatSearchRating, formatSearchHeat } from './searchRanking.mjs';
 
 const SEARCH_SAFETY_TIMEOUT_MS = 25000;
 
@@ -21,7 +21,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   const { sources: mediaSources, revision: sourceRevision, loading: sourcesLoading, error: sourcesError } = useMediaSources();
   const requestVersion = useRef(0);
   const pendingSearch = useRef(null);
-  useEffect(() => () => { requestVersion.current++; cancelMore(); }, []);
+  useEffect(() => () => { requestVersion.current++; metricsVersion.current++; cancelMore(); }, []);
   const [keyword, setKeyword] = useState('');
   const [history, setHistory] = useState(readSearchHistory);
   const [historyError, setHistoryError] = useState('');
@@ -40,6 +40,9 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     };
   }, [active]);
   const suggestions = getSearchSuggestions(keyword, history);
+  const [liveSuggest, setLiveSuggest] = useState([]);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const suggestVersion = useRef(0);
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState(null); // null=未搜索, []=无结果
   const [error, setError] = useState('');
@@ -51,6 +54,9 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   const [moreError, setMoreError] = useState('');
   const moreRequest = useRef(null);
   const [pickingId, setPickingId] = useState('');
+  const [metricsById, setMetricsById] = useState({});
+  const metricsVersion = useRef(0);
+  const metricsAttempted = useRef(new Set());
   const cancelMore = () => {
     clearTimeout(moreRequest.current?.timer);
     moreRequest.current = null;
@@ -59,12 +65,52 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   useEffect(() => {
     if (!active) {
       requestVersion.current++;
+      metricsVersion.current++;
       pendingSearch.current = null;
       setPickingId('');
       setLoading(false);
       cancelMore(); setMoreLoading(false); setMoreError('');
     }
   }, [active]);
+
+  useEffect(() => {
+    if (!active || !results?.length || typeof window.electronAPI?.getPublicDetails !== 'function') return undefined;
+    const matchedHongguo = results.filter(item => item.source === 'hongguo'
+      && /^\d{6,30}$/.test(String(item.series_id || ''))
+      && item.relevance <= 1);
+    // 仅当存在多部同名/同关键词短剧需要区分时，才对缺失评分/热度的条目后台补拉公开指标，避免单结果场景发多余请求。
+    if (matchedHongguo.length < 2) return undefined;
+    const targets = matchedHongguo
+      .filter(item => !formatSearchRating(item.rating)
+        && !formatSearchHeat(item)
+        && !metricsAttempted.current.has(String(item.series_id)))
+      .slice(0, 8);
+    if (!targets.length) return undefined;
+    const version = ++metricsVersion.current;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < targets.length && version === metricsVersion.current) {
+        const item = targets[cursor++];
+        const id = String(item.series_id);
+        if (metricsAttempted.current.has(id)) continue;
+        metricsAttempted.current.add(id);
+        try {
+          const data = await window.electronAPI.getPublicDetails(id);
+          if (version !== metricsVersion.current || !data?.success) continue;
+          const patch = {};
+          if (formatSearchRating(data.rating)) patch.rating = data.rating;
+          if (Number.isFinite(Number(data.like_count)) && Number(data.like_count) > 0) patch.like_count = Number(data.like_count);
+          if (Number.isFinite(Number(data.favorite_count)) && Number(data.favorite_count) > 0) patch.favorite_count = Number(data.favorite_count);
+          if (Object.keys(patch).length) {
+            setMetricsById(prev => ({ ...prev, [id]: patch }));
+          }
+        } catch {}
+      }
+    };
+    const concurrency = Math.min(2, targets.length);
+    for (let i = 0; i < concurrency; i++) void worker();
+    return () => { metricsVersion.current++; };
+  }, [active, results]);
 
   useEffect(() => {
     requestVersion.current++; pendingSearch.current = null;
@@ -117,11 +163,63 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     }
   };
 
-  const doSearch = async () => {
-    if (sourcesLoading) return;
+  useEffect(() => {
     const kw = keyword.trim();
+    const supportsHongguoSuggest = source === 'all' || source === 'hongguo';
+    if (!active || !supportsHongguoSuggest || !kw || kw.length > 40 || /^https?:\/\//i.test(kw) || /novelquickapp\.com|hongguoduanju\.com/i.test(kw) || !window.electronAPI?.searchSuggest) {
+      suggestVersion.current++;
+      setLiveSuggest([]);
+      return undefined;
+    }
+    const version = ++suggestVersion.current;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await window.electronAPI.searchSuggest(kw);
+        if (version !== suggestVersion.current) return;
+        setLiveSuggest(res?.success && Array.isArray(res.items) ? res.items.slice(0, 8) : []);
+      } catch {
+        if (version === suggestVersion.current) setLiveSuggest([]);
+      }
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [active, keyword, source]);
+
+  const doSearch = async (overrideKeyword) => {
+    if (sourcesLoading) return;
+    const kw = (typeof overrideKeyword === 'string' ? overrideKeyword : keyword).trim();
     if (!kw) {
       setError('请输入剧名关键词');
+      return;
+    }
+    setSuggestOpen(false);
+    if (window.electronAPI?.resolveShareLink && /https?:\/\/(?:[a-z0-9-]+\.)?(?:novelquickapp\.com|hongguoduanju\.com)\/\S+/i.test(kw)) {
+      const request = ++requestVersion.current;
+      pendingSearch.current = null;
+      setLoading(true);
+      setError('');
+      try {
+        const resolved = await window.electronAPI.resolveShareLink(kw);
+        if (request !== requestVersion.current) return;
+        if (resolved?.success && resolved.seriesId) {
+          if (resolved.vidIndex > 0 && window.electronAPI?.playSeries) {
+            const detailRes = await window.electronAPI.searchResolve(resolved.seriesId);
+            if (request !== requestVersion.current) return;
+            if (detailRes?.success) {
+              const playRes = await window.electronAPI.playSeries({ seriesId: resolved.seriesId, vidIndex: resolved.vidIndex });
+              if (request !== requestVersion.current) return;
+              if (playRes?.success) return;
+            }
+          }
+          if (request !== requestVersion.current) return;
+          await pick({ series_id: resolved.seriesId, series_title: resolved.title || '' });
+          return;
+        }
+        setError(resolved?.error || '未能从分享链接识别到短剧');
+      } catch (e) {
+        if (request === requestVersion.current) setError(e.message || '分享链接解析失败');
+      } finally {
+        if (request === requestVersion.current) setLoading(false);
+      }
       return;
     }
     const key = JSON.stringify([source, kw]);
@@ -330,12 +428,14 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
           ref={inputRef}
           list="local-search-suggestions"
           autoComplete="off"
-          placeholder={t("输入剧名，例如：一村人养一个神")}
+          placeholder={t("输入剧名或粘贴红果分享链接，例如：一村人养一个神")}
           value={keyword}
-          onChange={(e) => changeKeyword(e.target.value)}
+          onFocus={() => setSuggestOpen(true)}
+          onBlur={() => setTimeout(() => setSuggestOpen(false), 180)}
+          onChange={(e) => { setSuggestOpen(true); changeKeyword(e.target.value); }}
           onKeyDown={(e) => isSubmitKey(e) && doSearch()}
         />
-        <button className="btn btn-primary" onClick={doSearch} disabled={loading || sourcesLoading}>
+        <button className="btn btn-primary" onClick={() => doSearch()} disabled={loading || sourcesLoading}>
           {loading ? (
             <>
               <RefreshCw size={16} className="spin" />
@@ -352,7 +452,28 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
       <datalist id="local-search-suggestions">
         {suggestions.map(({ term, source: origin }) => <option key={term} value={term} label={origin} />)}
       </datalist>
-      <p className="settings-hint search-suggestions-hint" id="search-suggestions-hint">{t("本机联想：匹配搜索历史和本次浏览过的真实剧名。")}</p>
+      {suggestOpen && liveSuggest.length > 0 && (
+        <div className="search-live-suggest" role="listbox" aria-label={t("在线搜索联想")}>
+          {liveSuggest.map((item, idx) => (
+            <button key={`${item.seriesId || item.text}:${idx}`} type="button" className="search-live-suggest-item"
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => {
+                setSuggestOpen(false);
+                if (item.seriesId) {
+                  void pick({ series_id: item.seriesId, series_title: item.text, cover: item.cover || '' });
+                } else {
+                  changeKeyword(item.text);
+                  void doSearch(item.text);
+                }
+              }}>
+              {item.cover && <img src={item.cover} alt="" loading="lazy" />}
+              <span className="search-live-suggest-title">{item.text}</span>
+              <span className="search-live-suggest-tag">{item.subtitle || t(item.seriesId ? '直达剧集' : '搜索词')}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="settings-hint search-suggestions-hint" id="search-suggestions-hint">{t("支持在线联想与粘贴红果分享短链直达播放；同时匹配本机搜索历史。")}</p>
       {history.length > 0 && <div className="search-history">
         <div className="search-history-heading"><span>{t("本机搜索历史")}</span><button type="button" className="btn-chip" onClick={clearHistory}>{t("清除历史")}</button></div>
         <div className="search-history-terms">{history.map((term) => <span className="search-history-term" key={term}><button type="button" className="btn-chip" title={term} onClick={() => { changeKeyword(term); inputRef.current?.focus(); }}>{term}</button><button type="button" className="search-history-remove" aria-label={t(`删除搜索历史：${term}`)} title={t("删除这条搜索历史")} onClick={() => removeHistory(term)}>×</button></span>)}</div>
@@ -392,7 +513,12 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
         <>
           <div className="search-count">{t("找到 ")}{t(matchedCount)}{t(" 部标题匹配短剧")}{t(contentCount ? `，另有 ${contentCount} 部剧情提到该词（排在后面）` : '')}{t(fuzzyCount ? `，另有 ${fuzzyCount} 部补搜结果` : '')}{t(otherCount ? `，另有 ${otherCount} 部来源返回的其他结果（排在后面）` : '')}</div>
           <div className="search-grid">
-            {results.map((item) => (
+            {results.map((item) => {
+              const extra = metricsById[String(item.series_id)];
+              const enriched = extra ? { ...extra, ...item } : item;
+              const ratingText = formatSearchRating(enriched.rating);
+              const heatText = formatSearchHeat(enriched);
+              return (
               <div className="search-card-item" key={`${item.source}:${item.series_id}`}>
               <button
                 type="button"
@@ -412,6 +538,12 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
                 </div>
                 <div className="search-card-body">
                   <div className="search-card-title">{item.series_title}</div>
+                  {(ratingText || heatText) && (
+                    <div className="search-card-metrics">
+                      {ratingText && <span className="badge-rating" title={t("评分")}>★ {ratingText}</span>}
+                      {heatText && <span className="badge-heat" title={t("热度")}>{heatText}</span>}
+                    </div>
+                  )}
                   <div className="search-card-sub">
                     {pickingId === item.series_id ? (
                       <>
@@ -424,7 +556,8 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
               </button>
               {onViewSeries && <button className="mobile-drama-details" disabled={pickingId !== ''} aria-label={t(`详情与下载：${item.series_title}`)} onClick={() => pick(item, true)}>{t("详情与下载")}</button>}
               </div>
-            ))}
+              );
+            })}
           </div>
           {Object.values(more).some(state => state.hasMore) && (
             <div className="search-more">
